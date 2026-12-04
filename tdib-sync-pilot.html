@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-HK">
+<meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>課表雲端同步｜獨立試點</title>
+<style>body{font:18px system-ui;max-width:38em;margin:2.5rem auto;padding:0 1rem;background:#fffbea;color:#332821}button,input{font:inherit;margin:.3rem 0;padding:.5rem}fieldset{margin:1rem 0;border:1px solid #c5a974}output{display:block;white-space:pre-wrap;padding:.6rem 0}label{display:block}</style>
+<h1>課表雲端同步｜獨立試點</h1>
+<p>只連一份測試文件。呢頁唔會載入正式課表、月曆、備份或 Widget。</p>
+<p>登入只留喺當前分頁。唯讀端請輸入 Firebase 測試密碼，唔係 Gmail 密碼。</p>
+<fieldset id="account" disabled><legend>登入</legend>
+<button id="google" type="button">用 Google 登入寫入端</button>
+<form id="read-signin">
+<label>唯讀帳戶電郵<br><input type="email" name="email" autocomplete="username" required></label>
+<label>Firebase 測試密碼<br><input type="password" name="password" autocomplete="current-password" required></label>
+<button>登入唯讀端</button>
+</form>
+</fieldset>
+<fieldset id="actions" disabled><legend>試點操作</legend>
+<button id="read">由伺服器讀取</button>
+<button id="write" hidden>建立單一假活動</button>
+<button id="exit">登出</button>
+</fieldset>
+<output id="status" aria-live="polite">等候連接 Firebase</output>
+
+<script id="policy">
+const PILOT={project:'hk-school-timetable',collection:'tdibSyncPilot',id:'preflightV1',date:'2026-12-07',title:'模擬活動甲'};
+function payload(serverTimestamp) { return {mode:'DEMO',schemaVersion:1,revision:1,date:PILOT.date,title:PILOT.title,active:true,updatedAt:serverTimestamp()}; }
+function summarize(s) {
+  if(s.metadata.fromCache) return '未能確認伺服器資料。';
+  if(!s.exists()) return '伺服器確認：未有試點文件。';
+  const d=s.data();
+  if(d.mode!=='DEMO'||d.revision!==1||d.schemaVersion!==1||d.date!==PILOT.date||d.title!==PILOT.title||d.active!==true||typeof d.updatedAt?.toDate!=='function') {
+    return '已有文件，但內容唔符合演練規格。唔顯示亦唔覆寫。';
+  }
+  return '伺服器已核對：'+PILOT.title+'｜'+PILOT.date+'｜版本 1\n更新：'+d.updatedAt.toDate().toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong'})+'（香港）';
+}
+</script>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {getAuth, GoogleAuthProvider, inMemoryPersistence, setPersistence, signInWithPopup, signInWithEmailAndPassword, signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {getFirestore, doc, getDocFromServer, runTransaction, serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+const $=id=>document.getElementById(id);
+const status=$('status'), login=$('account'), actions=$('actions'), write=$('write');
+const host=location.hostname;
+const token=location.hash.slice(1);
+const fingerprint=async str=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(str))), b=>b.toString(16).padStart(2,'0')).join('');
+if (!['localhost','stellaaakkk-dotcom.github.io'].includes(host)) {
+  status.textContent='唔係指定測試網址，登入功能已停用。';
+} else if (!crypto.subtle || !token || await fingerprint(token)!=='0fa35a305b49421b850ff72b1d8abafa9876be270523b0598766e6921176a575') {
+  status.textContent='呢個測試頁要用指定試點連結先可以登入。';
+} else {
+  history.replaceState(null,'',location.pathname);
+  const app=initializeApp({apiKey:'AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY',authDomain:'hk-school-timetable.firebaseapp.com',projectId:PILOT.project,appId:'1:515099084401:web:58f7fce0499c79c03e7dd0'},'tdib-one-document-pilot');
+  const auth=getAuth(app);
+  const target=doc(getFirestore(app),PILOT.collection,PILOT.id);
+  let role=null;
+  await setPersistence(auth,inMemoryPersistence);
+  const fail=e=>{status.textContent=e.code==='permission-denied'?'Firestore 拒絕呢次操作。':'未完成：'+(e.code??e.message??'unknown');};
+  function show(msg) {login.disabled=role!==null;actions.disabled=role===null;write.hidden=role!=='writer';status.textContent=msg;}
+  async function enter(next,op) {
+    login.disabled=true;
+    try{const x=await op();role=next;show('已登入 '+x.user.email+'。未做任何 Firestore 操作。');}
+    catch(e){role=null;login.disabled=false;fail(e);}
+  }
+  $('google').onclick=()=>enter('writer',async()=>{
+    const provider=new GoogleAuthProvider();provider.setCustomParameters({prompt:'select_account'});return signInWithPopup(auth,provider);
+  });
+  $('read-signin').onsubmit=e=>{
+    e.preventDefault();const f=e.currentTarget, email=f.elements.email.value.trim(), pass=f.elements.password.value;
+    f.elements.password.value='';
+    enter('reader',()=>signInWithEmailAndPassword(auth,email,pass));
+  };
+  $('read').onclick=async()=>{try{status.textContent=summarize(await getDocFromServer(target));}catch(e){fail(e);}};
+  write.onclick=async()=>{
+    if(role!=='writer'||!confirm('只建立一項假活動？如果已經有文件，唔會覆寫。')) return;
+    actions.disabled=true; let committed=false;
+    try {
+      await runTransaction(getFirestore(app),async t=>{const s=await t.get(target);if(s.exists()) throw Error('已有文件，未寫入。');t.set(target,payload(serverTimestamp));},{maxAttempts:1});
+      committed=true;
+      status.textContent=summarize(await getDocFromServer(target));
+    } catch(e) {if(committed)status.textContent='已完成寫入，重新讀取未成功；請勿重試寫入。';else if(e.code==='unavailable'||e.code==='deadline-exceeded')status.textContent='寫入未確認，請先讀取核對，唔好立即重試。';else fail(e);}
+    finally{actions.disabled=false;}
+  };
+  $('exit').onclick=async()=>{try{await signOut(auth);role=null;show('已登出。');}catch(e){fail(e);}};
+  show('請按測試角色登入。');
+}
+</script>
+</html>
