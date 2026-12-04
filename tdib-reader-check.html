@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-Hant-HK"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>教師簡報｜獨立唯讀驗證</title></head><body>
+<h1>教師簡報｜獨立唯讀驗證</h1>
+<p>只檢查一份固定試點的伺服器讀取能力。這頁不會寫入、載入原課表或還原備份。</p>
+<p>瀏覽器會保留這個獨立唯讀登入，直至登出或登入失效；不影響課表本身的登入。請勿在聊天傳送密碼。</p>
+<form id="login" hidden><label>Firebase 唯讀帳戶 <input id="email" type="email" required autocomplete="username"></label>
+<label>Firebase 測試密碼 <input id="password" type="password" required autocomplete="current-password"></label>
+<button id="submit">登入唯讀帳戶</button></form>
+<button id="read" hidden>重新從伺服器核對</button><button id="logout" hidden>登出</button>
+<p id="status" role="status">正在檢查獨立登入…</p><div id="result"></div>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {initializeAuth,browserLocalPersistence,onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {doc,getFirestore,getDocFromServer} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
+
+const app=initializeApp(config,'tdib-independent-reader-v1');
+const auth=initializeAuth(app,{persistence:[browserLocalPersistence]});
+const ref=doc(getFirestore(app),'tdibBriefingPilot','verifiedDec04V1');
+const el=id=>document.getElementById(id);
+const status=(state,text)=>{el('status').dataset.state=state;el('status').textContent=text};
+const form=el('login'),read=el('read'),logout=el('logout');
+const root=el('result');
+let epoch=0;
+function errorType(error){
+  if(error?.code==='permission-denied')return ['denied','此帳戶無權讀取試點；未取得資料。'];
+  if(['unavailable','deadline-exceeded'].includes(error?.code)||error?.message==='timeout')return ['offline','未能連接伺服器；沒有採用快取。'];
+  return ['failed','驗證未完成，沒有取得可用資料。'];
+}
+function onlyKeys(x,keys){return x&&typeof x==='object'&&Object.keys(x).sort().join(',')===keys.split(',').sort().join(',')}
+function probeResult(snap){
+  if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)throw Error('not from server');
+  if(!snap.exists())return ['missing','伺服器確認：未有這份試點資料。'];
+  const d=snap.data();
+  if(!onlyKeys(d,'schema,revision,mode,date,cycle,week,weekType,lessons,duties,events,writtenAt')||
+    d.mode!=='VERIFIED_SAMPLE'||d.schema!==1||d.revision!==1||d.date!=='2026-12-04'||
+    !Array.isArray(d.lessons)||d.lessons.length!==5||!Array.isArray(d.duties)||d.duties.length!==3||
+    !Array.isArray(d.events)||d.events.length!==2||typeof d.writtenAt?.toDate!=='function') {
+    return ['invalid','試點資料格式不符，沒有採用資料。'];
+  }
+  return ['sample','已從伺服器讀取舊試點：'+d.date+'，版本 '+d.revision+
+    '，5 節課、3 項當值／早會、2 項月曆活動。此為固定試點，唔係最新課表。'];
+}
+async function check(user){
+  const token=++epoch;
+  status('checking','連接伺服器中…');
+  root.replaceChildren();
+  read.disabled=true;
+  let timer;
+  try{
+    const identity=await user.getIdTokenResult();
+    if(identity.signInProvider!=='password'){if(token===epoch)status('denied','請用獨立的 Firebase 唯讀帳戶登入。');return}
+    const snap=await Promise.race([getDocFromServer(ref),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),12000)})]);
+    if(token===epoch&&auth.currentUser?.uid===user.uid)status(...probeResult(snap));
+  }catch(e){if(token===epoch)status(...errorType(e))}
+  finally{clearTimeout(timer);if(token===epoch)read.disabled=!auth.currentUser}
+}
+onAuthStateChanged(auth,user=>{
+  epoch++;
+  form.hidden=!!user;
+  logout.hidden=!user;
+  read.hidden=!user;
+  el('password').value='';
+  if(user)void check(user);
+  else status('signin','請登入專用唯讀帳戶。');
+},()=>status('failed','無法確認登入狀態。'));
+form.addEventListener('submit',async e=>{
+  e.preventDefault();
+  el('submit').disabled=true;
+  try{
+    await signInWithEmailAndPassword(auth,el('email').value.trim(),el('password').value);
+    el('email').value='';
+  }catch{status('signin','登入未成功，請核對 Firebase 唯讀帳戶。')}
+  finally{el('password').value='';el('submit').disabled=false}
+});
+read.addEventListener('click',()=>{if(auth.currentUser)void check(auth.currentUser)});
+logout.addEventListener('click',async ()=>{
+  epoch++; root.replaceChildren(); status('working','正在登出…');
+  try{await signOut(auth)}catch{status('failed','登出未完成，請重試。')}
+});
+</script></body></html>
