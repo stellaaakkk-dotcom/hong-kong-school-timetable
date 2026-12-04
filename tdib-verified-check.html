@@ -16,7 +16,7 @@
 <p id="state" role="status">尚未連線</p><pre id="result"></pre>
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import {getAuth,setPersistence,inMemoryPersistence,signInWithPopup,GoogleAuthProvider,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {initializeAuth,browserPopupRedirectResolver,inMemoryPersistence,signInWithPopup,GoogleAuthProvider,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {doc,getFirestore,getDocFromServer,runTransaction,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
 const el=id=>document.getElementById(id);
@@ -25,8 +25,7 @@ let prepared=null;const clear=()=>{prepared=null;el('submit').disabled=true};
 if(!config || config.projectId!=='hk-school-timetable') {
  state('未設定；無法登入或讀寫。');throw Error('not configured');
 }
-const app=initializeApp(config), auth=getAuth(app);
-await setPersistence(auth,inMemoryPersistence);
+const app=initializeApp(config,'tdib-verified-check'), auth=initializeAuth(app,{persistence:inMemoryPersistence,popupRedirectResolver:browserPopupRedirectResolver});
 const ref=doc(getFirestore(app),'tdibBriefingPilot','verifiedDec04V1');
 const sh=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,'0')).join('');
 function show(write){
