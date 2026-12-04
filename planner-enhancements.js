@@ -3731,7 +3731,7 @@
     const select=document.getElementById('pe-stat-category');
     if(!select)return;
     const current=select.value;
-    const counts={};
+    const counts=Object.create(null);
     activitiesInStatsDateRange().forEach(a=>{
       const cat=(a.category||'未分類').trim()||'未分類';
       counts[cat]=(counts[cat]||0)+1;
@@ -3751,7 +3751,76 @@
       return !q||`${a.category||''} ${a.title||''} ${a.note||''}`.toLowerCase().includes(q);
     });
   }
-  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups={};items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small><span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span></div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
+  function activityStatsRows(){
+    return filteredActivities().map(a=>[
+      a.date,(a.category||'未分類').trim()||'未分類',a.title||'',a.note||''
+    ]).sort((a,b)=>a[0].localeCompare(b[0])||a[1].localeCompare(b[1],'zh-HK')||a[2].localeCompare(b[2],'zh-HK'));
+  }
+
+  function activityStatsCsvCell(value){
+    const text=String(value??'');
+    // Keep spreadsheet apps from evaluating user-entered activity text.
+    const safe=/^(?:[\t\r\n]|[\s\uFEFF]*[=+\-@＝＋－＠])/.test(text)?"'"+text:text;
+    return '"'+safe.replace(/"/g,'""')+'"';
+  }
+
+  function exportActivitiesCsv(){
+    const rows=[['日期','類型','活動名稱','備註'],...activityStatsRows()];
+    const csv='\uFEFF'+rows.map(row=>row.map(activityStatsCsvCell).join(',')).join('\r\n')+'\r\n';
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const a=document.createElement('a');
+    a.href=url;
+    a.download='活動紀錄統計_'+hkToday()+'.csv';
+    document.body.appendChild(a);
+    try{a.click()}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
+  }
+
+  function printActivityStats(){
+    const rows=activityStatsRows();
+    const {start,end}=statsDateRange();
+    const page=window.open('','_blank');
+    if(!page){alert('未能開啟列印頁。請允許彈出視窗後再試。');return}
+    page.opener=null;
+    const doc=page.document;
+    doc.documentElement.lang='zh-Hant-HK';
+    doc.title='活動紀錄統計';
+    const add=(parent,tag,text)=>{
+      const el=doc.createElement(tag);
+      if(text!=null)el.textContent=text;
+      parent.appendChild(el);
+      return el;
+    };
+    add(doc.head,'style',`
+      body{font:15px/1.5 system-ui,sans-serif;margin:1.5rem;color:#111}
+      table{border-collapse:collapse;width:100%;table-layout:fixed}
+      th,td{border:1px solid #999;padding:.4rem;vertical-align:top;text-align:left;overflow-wrap:anywhere;white-space:pre-wrap}
+      tr{break-inside:avoid}
+      th:first-child{width:7em}
+      th:nth-child(2){width:8em}
+      @media print{button{display:none}body{margin:0}thead{display:table-header-group}}
+    `);
+    const main=doc.createElement('main');
+    add(main,'h1','活動紀錄統計');
+    add(main,'p',`${start} 至 ${end}，共 ${rows.length} 項（按目前篩選）`);
+    add(main,'button','列印／儲存 PDF').addEventListener('click',()=>page.print());
+    if(rows.length){
+      const table=add(main,'table');
+      const header=add(add(table,'thead'),'tr');
+      for(const value of ['日期','類型','活動名稱','備註']){
+        add(header,'th',value).scope='col';
+      }
+      const body=add(table,'tbody');
+      for(const row of rows){
+        const tr=add(body,'tr');
+        for(const value of row)add(tr,'td',value);
+      }
+    }else add(main,'p','這個範圍暫時未有活動紀錄。');
+    doc.body.replaceChildren(main);
+    page.focus();
+    page.print();
+  }
+
+  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups=Object.create(null);items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small><span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span></div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
   function openStatsModal(){ensureStatsModal().classList.add('open');refreshStatsCategoryOptions();renderStats()}
   function renderStatsIfOpen(){if(document.getElementById('pe-stats-modal')?.classList.contains('open')){refreshStatsCategoryOptions();renderStats()}}
   async function deleteActivity(id,skipConfirm=false){
