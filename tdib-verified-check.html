@@ -1,0 +1,50 @@
+<!doctype html><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>教師簡報｜隔離驗證</title>
+<h1>教師簡報｜隔離驗證</h1>
+<p>只操作一份獨立的 Firebase 試存文件。不讀原有課表、月曆或備份。</p>
+<button id="google" disabled>Google 寫入者登入</button>
+<form id="reader"><label>讀取者電郵 <input id="email" type="email" required autocomplete="username"></label>
+<label>Firebase 測試密碼 <input id="password" type="password" required autocomplete="current-password"></label>
+<button id="readerSubmit" disabled>Firebase 讀取者登入</button></form>
+<p id="identity">未登入</p>
+<button id="logout" disabled>登出</button>
+<button id="read" disabled>從伺服器讀取</button>
+<section id="writer" hidden>
+<label for="draft">貼上已核准的試存 JSON</label><textarea id="draft" autocomplete="off" rows="8"></textarea>
+<label for="fingerprint">已核准內容的摘要碼</label><input id="fingerprint" type="text" autocomplete="off" maxlength="64"><button id="prepare">驗證並預覽</button><button id="submit" disabled>只建立一次</button>
+</section>
+<p id="state" role="status">尚未連線</p><pre id="result"></pre>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {getAuth,setPersistence,inMemoryPersistence,signInWithPopup,GoogleAuthProvider,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {doc,getFirestore,getDocFromServer,runTransaction,serverTimestamp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
+const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
+const el=id=>document.getElementById(id);
+const state=s=>el('state').textContent=s;
+let prepared=null;const clear=()=>{prepared=null;el('submit').disabled=true};
+if(!config || config.projectId!=='hk-school-timetable') {
+ state('未設定；無法登入或讀寫。');throw Error('not configured');
+}
+const app=initializeApp(config), auth=getAuth(app);
+await setPersistence(auth,inMemoryPersistence);
+const ref=doc(getFirestore(app),'tdibBriefingPilot','verifiedDec04V1');
+const sh=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),n=>n.toString(16).padStart(2,'0')).join('');
+function show(write){
+ clear();
+ el('identity').textContent=auth.currentUser?(write?'寫入者：':'讀取者：')+auth.currentUser.email:'未登入';
+ for(const id of ['google','readerSubmit']) el(id).disabled=!!auth.currentUser;
+ for(const id of ['read','logout']) el(id).disabled=!auth.currentUser;
+ el('writer').hidden=!write;
+ el('draft').value='';el('fingerprint').value='';el('result').textContent='';
+}
+async function withError(fn){try{await fn()}catch(e){state('未完成：'+(e.code||e.message))}}
+el('google').onclick=()=>withError(async()=>{const p=new GoogleAuthProvider();p.setCustomParameters({prompt:'select_account'});await signInWithPopup(auth,p);show(true);state('已登入；未讀寫。')});
+el('reader').onsubmit=e=>{e.preventDefault();return withError(async()=>{try{await signInWithEmailAndPassword(auth,el('email').value,el('password').value);show(false);el('email').value='';state('已登入；未讀取。')}finally{el('password').value=''}})};
+el('logout').onclick=()=>withError(async()=>{await signOut(auth);show(false);state('已登出。')});
+el('draft').oninput=clear;el('fingerprint').oninput=clear;
+el('prepare').onclick=()=>withError(async()=>{clear();const raw=el('draft').value.trim();if(await sh(raw)!==el('fingerprint').value.trim())throw Error('內容同已核准版本不符');const x=JSON.parse(raw);prepared=x;el('result').textContent=JSON.stringify(x,null,2);el('submit').disabled=false;state('內容核對通過；尚未寫入。')});
+el('submit').onclick=()=>withError(async()=>{const approved=prepared;clear();if(!approved)throw Error('未驗證');await runTransaction(getFirestore(app),async t=>{if((await t.get(ref)).exists())throw Error('文件已存在，沒有覆蓋');t.set(ref,{...approved,writtenAt:serverTimestamp()})});el('draft').value='';el('fingerprint').value='';state('已提交；請另用唯讀帳戶從伺服器讀回。')});
+el('read').onclick=()=>withError(async()=>{el('result').textContent='';const got=await getDocFromServer(ref);if(!got.exists()){state('伺服器確認：文件不存在。');return}const {writtenAt,...d}=got.data();el('result').textContent=JSON.stringify(d,null,2);state('伺服器讀取成功；版本 '+d.revision+'；更新時間 '+writtenAt.toDate().toISOString())});
+show(false);
+state('未登入；未讀寫。');
+</script>
