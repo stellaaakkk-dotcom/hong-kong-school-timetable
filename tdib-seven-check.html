@@ -10,6 +10,7 @@
 <h1>課表七日唯讀試閱</h1>
 <p>12 月 7–13 日。只讀你自己帳戶嘅伺服器備份，唔還原、唔寫入。只顯示覆核範圍內嘅資料。</p>
 <label>本次預期學校電郵 <input id="expected" type="email" placeholder="學校電郵" autocomplete="off"></label>
+<button id="sign">獨立 Google 登入</button>
 <button id="read" disabled>唯讀核對七日</button>
 <p id="status" role="status">核對已登入帳戶……</p>
 <main id="out"></main>
@@ -104,10 +105,11 @@ function report(raw,customTitles){
  return {byDay,held};
 }
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-app.js';
-import {getAuth,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-auth.js';
+import {initializeAuth,inMemoryPersistence,browserPopupRedirectResolver,onAuthStateChanged,GoogleAuthProvider,signInWithPopup} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-auth.js';
 import {getFirestore,doc,getDocFromServer} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-firestore.js';
 const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
-const app=initializeApp(config),auth=getAuth(app);
+const app=initializeApp(config,'tdib-seven-temporary');
+const auth=initializeAuth(app,{persistence:inMemoryPersistence,popupRedirectResolver:browserPopupRedirectResolver});
 const status=document.querySelector('#status'),out=document.querySelector('#out');
 const run=document.querySelector('#read');
 const hash='78c377ea8b89d989601843fa175805843be3dfe70f8aff72d19d6fd7d88252fa';
@@ -150,6 +152,15 @@ onAuthStateChanged(auth,user=>{
  const ok=user?.providerData?.some(p=>p.providerId==='google.com')&&user?.emailVerified;
  run.disabled=!ok;
  status.textContent=ok?'有課表 Google 登入。請輸入本次預期學校電郵，再讀取。':'呢個瀏覽器未有課表嘅學校 Google 登入。未讀取資料。';
+});
+document.querySelector('#sign').addEventListener('click',async()=>{
+ const expect=document.querySelector('#expected').value.trim().toLowerCase();
+ if(!expect||!expect.includes('@')){status.textContent='請先輸入本次預期學校電郵，再獨立登入。';return;}
+ try{
+  const provider=new GoogleAuthProvider();
+  provider.setCustomParameters({login_hint:expect,prompt:'select_account'});
+  await signInWithPopup(auth,provider);
+ }catch{status.textContent='未完成學校登入，未讀取資料。';}
 });
 run.addEventListener('click',async()=>{
  const user=auth.currentUser,expect=document.querySelector('#expected').value.trim().toLowerCase();
