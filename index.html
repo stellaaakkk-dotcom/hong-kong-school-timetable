@@ -320,4 +320,198 @@ react/cjs/react-jsx-runtime.production.js:
    * LICENSE file in the root directory of this source tree.
    *)
 */
-</script><script src="firebase-bootstrap.js?v=2870"></script><script src="automate-bridge.js"></script><script src="submission-module.js?v=2870"></script><script src="planner-enhancements.js?v=2870-stats1"></script></body></html>
+</script><script src="firebase-bootstrap.js?v=2870"></script><script src="automate-bridge.js"></script><script src="submission-module.js?v=2870"></script><script src="planner-enhancements.js?v=2870-stats1"></script>
+<style id="tdib-preview-style">.tdib-preview-launcher{padding:.35rem 1rem;text-align:right}.tdib-preview-launcher button{font:inherit;padding:.45rem .7rem;border:1px solid #40736b;border-radius:.5rem;background:#fff;color:#214d47;cursor:pointer}.tdib-preview-launcher button:disabled{opacity:.55;cursor:default}#tdib-preview-dialog{text-align:left;max-width:min(42rem,calc(100vw - 2rem));max-height:85dvh;overflow:auto;padding:1rem;border:1px solid #40736b;border-radius:.75rem;color:#203a35;background:#fff}#tdib-preview-dialog::backdrop{background:#0007}#tdib-preview-dialog section{border-top:1px solid #ccd8d5;margin-top:1rem}#tdib-preview-dialog p{margin:.4rem 0}#tdib-preview-dialog button{margin:.25rem .4rem .25rem 0}@media print{.tdib-preview-launcher{display:none!important}}</style>
+<script id="tdib-preview-script">
+(()=>{'use strict';
+const start='2026-12-07';
+const shift=(n)=>new Date(Date.parse(start+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const dates=Array.from({length:7},(_,i)=>shift(i));
+const eventTypes=['holiday','special','religious','homeroom'];
+const flags=['showHolidays','showSpecialEvents','showReligiousEvents','showHomeroomEvents'];
+const goodText=(s,max=90)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!/[<>@\p{Cc}]/u.test(s);
+function sanitized(d){
+ if(typeof d?.payload!=='string'||d.payload.length>900000||typeof d.updatedAt!=='string'||!Number.isFinite(Date.parse(d.updatedAt)))throw Error('備份格式未確認');
+ const p=JSON.parse(d.payload);
+ if(![14,17].includes(p.schemaVersion)||!Array.isArray(p.daySubjects)||p.daySubjects.length!==6||!p.dayDuty||typeof p.dayDuty!=='object')throw Error('課表格式未確認');
+ const safe=(v,depth=0)=>{
+  if(depth>4)throw Error('課表格式未確認');
+  if(typeof v==='string')return v===''||goodText(v)?v:'待核對';
+  if(typeof v==='number'||typeof v==='boolean'||v===null)return v;
+  if(Array.isArray(v)&&v.length<=80)return v.map(x=>safe(x,depth+1));
+  if(v&&typeof v==='object'&&Object.keys(v).length<=35)return Object.fromEntries(Object.entries(v).filter(([k])=>/^[\w-]{1,34}$/.test(k)&&!['__proto__','constructor','prototype'].includes(k)).map(([k,x])=>[k,safe(x,depth+1)]));
+  throw Error('課表格式未確認');
+ };
+ const lex=new Set();
+ const custom=Array.isArray(p.customCalendarEvents)?p.customCalendarEvents.filter(e=>e&&e.start<=dates.at(-1)&&e.end>=start&&eventTypes.includes(e.type)&&goodText(e.title)).map((e,i)=>{
+   lex.add(e.title);
+   return {id:'local-temp-'+i,type:e.type,title:e.title,start:e.start,end:e.end};
+ }):[];
+ const x={schemaVersion:17,month:'2026-12',customCalendarEvents:custom};
+ for(const k of ['dayMode','daySubjects','ninthSubjects','dayDuty','secondBreakDuty','dismissalDuty','selectedPrepGroups',...flags])if(Object.hasOwn(p,k))x[k]=safe(p[k]);
+ if(Array.isArray(p.deletedDefaultEventKeys))x.deletedDefaultEventKeys=p.deletedDefaultEventKeys.filter(x=>goodText(x,180));
+ return {config:x,sourceAt:d.updatedAt,customTitles:[...lex]};
+}
+function bootView(conf){
+ const cache=new Map([['hk-school-planner-v3',JSON.stringify(conf)]]);
+ window.__HK_BUILD='2.8.7';
+ const storage={getItem:k=>cache.get(k)??null,setItem:(k,v)=>{cache.set(k,String(v));},removeItem:k=>{cache.delete(k);}};
+ Object.defineProperty(window,'localStorage',{value:storage,configurable:false});
+ Object.defineProperty(window,'sessionStorage',{value:storage,configurable:false});
+ const NativeDate=Date; const t=new NativeDate(2026,11,7,12).getTime();
+ window.Date=class extends NativeDate{constructor(...a){super(...(a.length?a:[t]));}static now(){return t;}};
+}
+async function scan(opts){
+ const {daysWanted,token}=opts;
+ const wait=async f=>{for(let i=0;i<80;i++){const a=f();if(a)return a;await new Promise(r=>setTimeout(r,42));}throw Error('缺少畫面')};
+ const txt=(el,s)=>el.querySelector(s)?.textContent?.trim()??'';
+ const btn=s=>[...document.querySelectorAll('.main-tabs button')].find(x=>x.textContent.includes(s));
+ const during=(k)=>document.querySelector(k);
+ try{
+  (await wait(()=>btn('校務月曆'))).click();
+  await wait(()=>during('.cal-cell[data-date="'+daysWanted[0]+'"]'));
+  const all=daysWanted.map(date=>{
+   const cell=during('.cal-cell[data-date="'+date+'"]');if(!cell)throw Error('缺少月曆日期');
+   return [...cell.querySelectorAll(':scope > .school-event-list > details > summary')].map(e=>e.textContent.trim()).filter(x=>x.length<=90&&x.length>0);
+  });
+  const switcher=await wait(()=>btn('當日課表')??btn('今日課表'));
+  switcher.click();
+  const day=[];
+  for(const date of daysWanted){
+   await wait(()=>during('.today-date-nav input')?.value===date);
+   const p=await wait(()=>during('.today-board'));
+   const raw=[...p.querySelectorAll('.today-badges strong,.today-badges span')].map(x=>x.textContent.trim());
+   const items=[...p.querySelectorAll('.today-item')].map(e=>[txt(e,'.today-item-time b'),txt(e,'.today-item-time small'),txt(e,':scope > strong')]).filter(e=>e[2]&&e[2]!=='—');
+   if(!raw.length)throw Error('欠缺循環日');
+   day.push({date,raw,items});
+   if(date!==daysWanted.at(-1))during('.today-date-nav button:last-child').click();
+  }
+  parent.postMessage({token,day,all},'*');
+ }catch{parent.postMessage({token,error:true},'*');}
+}
+function report(raw,customTitles){
+ if(!raw||raw.error||!Array.isArray(raw.day)||raw.day.length!==7||!Array.isArray(raw.all)||raw.all.length!==7)throw Error('未能驗齊七日畫面');
+ let held=0; const clean=(x,m)=>goodText(x,m)?x:null;
+ const byDay=raw.day.map((d,i)=>{
+   if(d.date!==dates[i]||!Array.isArray(d.raw)||!Array.isArray(d.items))throw Error('日期未核對');
+   const badge=d.raw.filter(x=>goodText(x,48)&&/循環周|第\s*\d+\s*周|非上課|單周|雙周|無循環日/.test(x)).join('・');
+   const items=d.items.filter(row=>{
+    if(!Array.isArray(row)||row.length!==3||!row.every((v,n)=>!!clean(v,n===2?55:36)))return false;
+    const [label,time,value]=row;
+    const course=/^[1-6][A-F]\s*(?:[｜|／/・-]\s*)?(?:中文|常識|視藝|早會|閱讀會)(?:\s*[/／]\s*(?:早會|閱讀會))?$/.test(value);
+    const duty=/^(?:[1-6][A-F]|崗\s*\d{1,2}|閱讀會|早會|班務|班主任課|[\d:：〜～ –-]+)(?:[\s\u3000（(/／｜]*(?:[1-6G]\/?F|樓層|雨操場|操場|課室|早會|閱讀會|[1-6][A-F]|班務)[\s\u3000）)/／｜]*)*$/i.test(value);
+    if(/^第\s*[1-9]\s*節$/.test(label)?course||/^(班務|班主任課)$/.test(value):duty||course)return true;
+    held++;return false;
+   });
+   const calendar=[...new Set(raw.all[i].filter(e=>{
+     if(!goodText(e))return false;
+     if(!customTitles.includes(e))return true;
+     if(/配合主題學習週活動[（(]班級經營課\s*3[）)]/.test(e))return true;
+     held++;return false;
+   }))];
+   return {date:d.date,badge,items,calendar};
+ });
+ return {byDay,held};
+}
+
+const esc=x=>JSON.stringify(x).replaceAll('<','\\u003c');
+function offlineView(code,conf){
+ const f=document.createElement('iframe'),token=crypto.randomUUID();
+ f.setAttribute('sandbox','allow-scripts');
+ f.hidden=true; f.referrerPolicy='no-referrer';
+ let timer;
+ const answer=new Promise((resolve,reject)=>{
+  const finish=(fn,x)=>{clearTimeout(timer);removeEventListener('message',on);f.remove();fn(x)};
+  const on=e=>{
+   if(e.source!==f.contentWindow||e.origin!=='null'||e.data?.token!==token)return;
+   finish(resolve,e.data);
+  };
+  addEventListener('message',on);
+  timer=setTimeout(()=>finish(reject,Error('課表畫面未完成')),14000);
+  const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  const a='<scr'+'ipt>',b='</scr'+'ipt>';
+  f.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><div id="root"></div>'+a+'('+bootView.toString()+')('+esc(conf)+');'+b+a+code+b+a+'('+scan.toString()+')('+esc({daysWanted:dates,token})+');'+b;
+  document.body.append(f);
+ });
+ return answer;
+}
+
+function installPreview(){
+ const root=document.getElementById('root');
+ if(!root||document.getElementById('tdib-preview-open'))return;
+ const buildScript=[...document.querySelectorAll('script:not([src])')].filter(s=>s.textContent.length>700000);
+ if(buildScript.length!==1)return;
+ const appCode=buildScript[0].textContent;
+ const make=(tag,text,host)=>{const a=document.createElement(tag);if(text)a.textContent=text;host?.append(a);return a};
+ const bar=make('div');bar.className='tdib-preview-launcher';
+ const open=make('button','七日簡報預覽',bar);open.type='button';open.id='tdib-preview-open';
+ root.before(bar);
+ const dialog=make('dialog','',bar);dialog.id='tdib-preview-dialog';dialog.setAttribute('aria-labelledby','tdib-preview-title');
+ const title=make('h2','七日簡報預覽｜12 月 7–13 日',dialog);title.id='tdib-preview-title';
+ make('p','用原課表登入讀取雲端備份，只預覽，不還原、不儲存、不發送。',dialog);
+ const status=make('p','',dialog);status.setAttribute('role','status');
+ const read=make('button','從伺服器讀取七日',dialog);read.type='button';read.id='tdib-preview-read';
+ const close=make('button','關閉',dialog);close.type='button';
+ const out=make('div','',dialog);
+ let epoch=0,active=false;
+ const setStatus=(k,message)=>{status.dataset.state=k;status.textContent=message};
+ const current=()=>{
+  const sdk=window.firebase;
+  if(window.__firebaseAuthResolved!==true||!window.__firebaseReady||!sdk?.apps?.length||sdk.app().options.projectId!=='hk-school-timetable')return null;
+  const u=sdk.auth().currentUser;
+  if(u?.uid!==window.__firebaseAuthUser?.uid||!u?.emailVerified||!u?.providerData?.some(e=>e.providerId==='google.com'))return null;
+  return u;
+ };
+ const clear=()=>{epoch++;out.replaceChildren()};
+ function login(){
+  if(!active)return;
+  clear();
+  const u=current();
+  read.disabled=!u;
+  setStatus(u?'ready':'signed-out',u?'以課表目前嘅帳戶讀取：'+u.email:'請先喺原課表「登入／註冊」登入學校帳戶，再開預覽。');
+ }
+ function discard(){active=false;clear();window.removeEventListener('firebase-auth-state',login);window.removeEventListener('firebase-ready',login);}
+ open.addEventListener('click',()=>{
+  if(dialog.open)return;
+  dialog.showModal();active=true;
+  window.addEventListener('firebase-auth-state',login);window.addEventListener('firebase-ready',login);login();
+ });
+ close.addEventListener('click',()=>dialog.close());
+ dialog.addEventListener('close',discard);
+ // Legacy environments fail closed; this control never invokes restore or backup handlers.
+ read.addEventListener('click',async()=>{
+  const u=current();
+  if(!active||!u){login();return;}
+  clear();
+  const mark=epoch;
+  read.disabled=true;setStatus('reading','從伺服器讀取備份中……');
+  const valid=()=>active&&mark===epoch&&current()?.uid===u.uid;
+  let timer;
+  try{
+   const promise=window.firebase.firestore().collection('users').doc(u.uid).collection('backups').doc('current').get({source:'server'});
+   const s=await Promise.race([promise,new Promise((_,no)=>{timer=setTimeout(()=>no(Error('timeout')),12000);})]);
+   if(!valid())return;
+   if(s.metadata.fromCache||s.metadata.hasPendingWrites){setStatus('unverified','只讀取伺服器，未能核實備份。');return;}
+   if(!s.exists){setStatus('missing','伺服器上未有呢個戶口嘅課表備份。');return;}
+   const b=sanitized(s.data());
+   const result=report(await offlineView(appCode,b.config),b.customTitles);
+   if(!valid())return;
+   const ts=new Intl.DateTimeFormat('zh-HK',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Hong_Kong'}).format(new Date(b.sourceAt));
+   make('p','雲端備份時間：'+ts+'（香港時間）',out);
+   for(const d of result.byDay){
+    const sec=make('section','',out);
+    make('h3',d.date+' '+(d.badge||'（無循環日標示）'),sec);
+    for(const row of d.items)make('p',row.join('｜'),sec);
+    for(const e of d.calendar)make('p','月曆：'+e,sec);
+   }
+   if(result.held)make('p','有 '+result.held+' 條未覆核內容暫不顯示。',out);
+   setStatus('done','只讀試閱完成，未寫入或啟用同步。');
+  }catch(e){if(valid())setStatus('stopped',e?.code==='permission-denied'?'呢個登入未獲准讀取備份。':'未能核對七日資料，沒有還原或寫入。');}
+  finally{clearTimeout(timer);if(valid())read.disabled=false;}
+ });
+}
+
+installPreview();
+})();
+</script>
+</body></html>
