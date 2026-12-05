@@ -580,32 +580,50 @@ function directPreview(p){
 }
 
 
-return {sanitized,directPreview,report,catalog:Ew}; }
+return {sanitized,directPreview,report,catalog:Ew,prep:D3}; }
 const newProjection=projectionScope;
 const types={holiday:'showHolidays',special:'showSpecialEvents',religious:'showReligiousEvents',homeroom:'showHomeroomEvents'};
 const eventKey=e=>[e.start,e.end??'',e.type,e.title].join('|'); // same default deletion identity as the app
-const identity=e=>JSON.stringify([e.start,e.end??e.start,e.type,e.title]);
+const identity=e=>JSON.stringify([e.start,e.end??e.start,e.type,visibleTitle(e.title).replace(/^第\d{1,2}週[｜|]/,'')]);
 const validDate=d=>{try{return typeof d==='string'&&next(d,0)===d;}catch{return false;}};
+function visibleTitle(x){
+ if(typeof x!=='string')return '';
+ return x.trim().replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/[^\s＠@]+[@＠][^\s＠@]+[.．][a-z]{2,}/giu,'［電郵已隱藏］').replace(/(?<![\d:])(?:\+852[ \-]?)?[2-9]\d{3}[ \-]?\d{4}(?![\d:])/g,'［電話已隱藏］').replace(/[<>@]/g,c=>({'<':'＜','>':'＞','@':'＠'})[c]);
+}
 const valid=e=>e&&typeof e==='object'&&Object.hasOwn(types,e.type)&&validDate(e.start)
- &&validDate(e.end??e.start)&&e.start<=(e.end??e.start)&&typeof e.title==='string'
- &&e.title===e.title.trim()&&e.title.length>=1&&e.title.length<=100&&!/[<>@\p{Cc}\p{Cf}]/u.test(e.title);
+ &&validDate(e.end??e.start)&&e.start<=(e.end??e.start)&&visibleTitle(e.title).length>=1&&visibleTitle(e.title).length<=260;
 const included=e=>e.hidden!==true&&e.visible!==false&&e.deleted!==true&&e.private!==true;
 const list=(x,n)=>{if(x==null)return [];if(!Array.isArray(x)||x.length>n)throw Error('calendar format');return x;};
-function calendar({backup,start,catalog,reviewed=[]}){
+function calendar({backup,start,catalog,activityLogs=[],showActivityLogs=true,prep={}}){
  if(!validDate(start)||!backup||typeof backup!=='object')throw Error('calendar format');
  const last=next(start,6);
  const entries=new Map(),held=new Set();
- // Review binds title AND event range/category, not just an ID or a string pattern.
- const approved=new Set(list(reviewed,200).filter(valid).map(identity));
  const removed=new Set(list(backup.deletedDefaultEventKeys,1500).filter(s=>typeof s==='string'&&s.length<=250));
  const show=e=>backup[types[e.type]]!==false&&included(e)&&e.start<=last&&(e.end??e.start)>=start;
- const put=(e,k)=>entries.set(k,{type:e.type,title:e.title,start:e.start,end:e.end??e.start});
+ const put=(e,k)=>entries.set(k,{type:e.type,title:visibleTitle(e.title),start:e.start,end:e.end??e.start});
  for(const e of list(catalog,1500))if(valid(e)&&show(e)&&!removed.has(eventKey(e)))put(e,identity(e));
  for(const e of list(backup.customCalendarEvents,1500)){
   if(!valid(e)||!show(e))continue; // monthly notes, hidden rows and malformed inputs never leave the source
   const k=identity(e);
-  if(!entries.has(k)&&!approved.has(k)){held.add(k);continue;}
-  put(e,k);
+  if(!entries.has(k))put(e,k);
+ }
+ // The activity-chip collection is separate from the backup. It is read at the same time
+ // with the owner's existing permission, and projected without IDs, notes, or student fields.
+ if(showActivityLogs===true)for(const e of list(activityLogs,1000)){
+  if(!e||!included(e)||!validDate(e.date)||e.date<start||e.date>last)continue;
+  const title=visibleTitle(e.title);
+  if(!title||title.length>260){held.add(JSON.stringify([e.date,'activity',title]));continue;}
+  const item={type:'activity',start:e.date,title};
+  put(item,identity(item));
+ }
+ const groups=Array.isArray(backup.selectedPrepGroups)?backup.selectedPrepGroups:[];
+ for(let i=0;i<7;i++){
+  const d=next(start,i),p=prep[d];
+  if(!p||!Array.isArray(p.groups)||!['A','B'].includes(p.cycle))continue;
+  const selected=p.groups.filter(x=>groups.includes(x));
+  if(!selected.length)continue;
+  const item={type:'prep',start:d,title:'共同備課｜'+p.cycle+'｜'+selected.join('、')+' 16:05–16:50'};
+  put(item,identity(item));
  }
  const events=[...entries.values()].sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end)||a.title.localeCompare(b.title,'zh-HK'));
  if(events.length>120)throw Error('calendar coverage');
@@ -619,7 +637,7 @@ function eventView(packet,date){
  return {today,upcoming};
 }
 
-function makePacket(source,start,now=Date.now(),reviewed){
+function makePacket(source,start,now=Date.now(),{activityLogs=[],showActivityLogs=true}={}){
  if(next(start,0)!==start||typeof source?.updatedAt!=='string'||
    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(source.updatedAt))throw Error('source');
  const at=Date.parse(source.updatedAt);
@@ -627,9 +645,7 @@ function makePacket(source,start,now=Date.now(),reviewed){
  const project=newProjection(start);
  const safe=project.sanitized(source);
  const original=JSON.parse(source.payload);
- // Previously reviewed alias is derived only from the matching built-in entry, not free text.
- const alias=Array.from(project.catalog).filter(e=>e.type==='homeroom'&&e.start==='2026-12-07'&&e.title.startsWith('第15週｜')).map(e=>({...e,title:e.title.slice('第15週｜'.length)}));
- const checked=calendar({backup:original,catalog:project.catalog,reviewed:reviewed??alias,start});
+ const checked=calendar({backup:original,catalog:project.catalog,prep:project.prep,start,activityLogs,showActivityLogs});
  // Calendar is built separately from checked entries, not the app's rendered notes or labels.
  safe.config.customCalendarEvents=[];
  const r=project.report(project.directPreview(safe.config),[]);
@@ -677,7 +693,18 @@ function installRolling(){
   if(!snapOk(gate)||!same())return 'unverified';
   const s=await source.get({source:'server'});
   if(!snapOk(s)||!same()||!s.exists||s.data().updatedAt!==receipt)return 'source-changed';
-  const raw=s.data().payload, packet=makePacket(s.data(),today());
+  const raw=s.data().payload, start=today();
+  let showActivityLogs=true, activityLogs=[];
+  try{showActivityLogs=JSON.parse(localStorage.getItem('hk-school-calendar-tag-visibility-v1')||'{}')?.activities!==false;}catch{}
+  if(showActivityLogs){
+   const logSnap=await db.collection('users').doc(u.uid).collection('calendarActivityLogs')
+    .where('date','>=',start).where('date','<=',next(start,6)).get({source:'server'});
+   if(logSnap.metadata.fromCache||logSnap.metadata.hasPendingWrites||!same())return 'unverified';
+   activityLogs=logSnap.docs.map(d=>{
+    const x=d.data();return {date:x.date,title:x.title,hidden:x.hidden,visible:x.visible,deleted:x.deleted,private:x.private};
+   });
+  }
+  const packet=makePacket(s.data(),start,Date.now(),{activityLogs,showActivityLogs});
   const outcome=await db.runTransaction(async tx=>{
    if(!same())throw Error('account changed');
    const [verify,current]=await Promise.all([tx.get(source),tx.get(target)]);
