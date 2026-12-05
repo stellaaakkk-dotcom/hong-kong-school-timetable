@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-HK">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com; style-src 'unsafe-inline'; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; frame-src about: https://hk-school-timetable.firebaseapp.com; form-action 'none'; base-uri 'none'; object-src 'none'">
+<title>課表七日唯讀試閱</title>
+<style>body{max-width:45em;margin:2em auto;padding:0 1em;color:#173b33;font:16px system-ui}section{border-top:1px solid #bbb;margin-top:1em}section p{margin:.4em 0}h2{font-size:1.05em}button,input{font:inherit;margin:.5em 0}</style>
+<h1>課表七日唯讀試閱</h1>
+<p>12 月 7–13 日。只讀你自己帳戶嘅伺服器備份，唔還原、唔寫入。只顯示覆核範圍內嘅資料。</p>
+<label>本次預期學校電郵 <input id="expected" type="email" placeholder="學校電郵" autocomplete="off"></label>
+<button id="read" disabled>唯讀核對七日</button>
+<p id="status" role="status">核對已登入帳戶……</p>
+<main id="out"></main>
+<script type="module">
+const start='2026-12-07';
+const shift=(n)=>new Date(Date.parse(start+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const dates=Array.from({length:7},(_,i)=>shift(i));
+const eventTypes=['holiday','special','religious','homeroom'];
+const flags=['showHolidays','showSpecialEvents','showReligiousEvents','showHomeroomEvents'];
+const goodText=(s,max=90)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&!/[<>@\p{Cc}]/u.test(s);
+function sanitized(d){
+ if(typeof d?.payload!=='string'||d.payload.length>900000||typeof d.updatedAt!=='string'||!Number.isFinite(Date.parse(d.updatedAt)))throw Error('備份格式未確認');
+ const p=JSON.parse(d.payload);
+ if(![14,17].includes(p.schemaVersion)||!Array.isArray(p.daySubjects)||p.daySubjects.length!==6||!p.dayDuty||typeof p.dayDuty!=='object')throw Error('課表格式未確認');
+ const safe=(v,depth=0)=>{
+  if(depth>4)throw Error('課表格式未確認');
+  if(typeof v==='string')return v===''||goodText(v)?v:'待核對';
+  if(typeof v==='number'||typeof v==='boolean'||v===null)return v;
+  if(Array.isArray(v)&&v.length<=80)return v.map(x=>safe(x,depth+1));
+  if(v&&typeof v==='object'&&Object.keys(v).length<=35)return Object.fromEntries(Object.entries(v).filter(([k])=>/^[\w-]{1,34}$/.test(k)&&!['__proto__','constructor','prototype'].includes(k)).map(([k,x])=>[k,safe(x,depth+1)]));
+  throw Error('課表格式未確認');
+ };
+ const lex=new Set();
+ const custom=Array.isArray(p.customCalendarEvents)?p.customCalendarEvents.filter(e=>e&&e.start<=dates.at(-1)&&e.end>=start&&eventTypes.includes(e.type)&&goodText(e.title)).map((e,i)=>{
+   lex.add(e.title);
+   return {id:'local-temp-'+i,type:e.type,title:e.title,start:e.start,end:e.end};
+ }):[];
+ const x={schemaVersion:17,month:'2026-12',customCalendarEvents:custom};
+ for(const k of ['dayMode','daySubjects','ninthSubjects','dayDuty','secondBreakDuty','dismissalDuty','selectedPrepGroups',...flags])if(Object.hasOwn(p,k))x[k]=safe(p[k]);
+ if(Array.isArray(p.deletedDefaultEventKeys))x.deletedDefaultEventKeys=p.deletedDefaultEventKeys.filter(x=>goodText(x,180));
+ return {config:x,sourceAt:d.updatedAt,customTitles:[...lex]};
+}
+function bootView(conf){
+ const cache=new Map([['hk-school-planner-v3',JSON.stringify(conf)]]);
+ window.__HK_BUILD='2.8.7';
+ const storage={getItem:k=>cache.get(k)??null,setItem:(k,v)=>{cache.set(k,String(v));},removeItem:k=>{cache.delete(k);}};
+ Object.defineProperty(window,'localStorage',{value:storage,configurable:false});
+ Object.defineProperty(window,'sessionStorage',{value:storage,configurable:false});
+ const NativeDate=Date; const t=new NativeDate(2026,11,7,12).getTime();
+ window.Date=class extends NativeDate{constructor(...a){super(...(a.length?a:[t]));}static now(){return t;}};
+}
+async function scan(opts){
+ const {daysWanted,token}=opts;
+ const wait=async f=>{for(let i=0;i<80;i++){const a=f();if(a)return a;await new Promise(r=>setTimeout(r,42));}throw Error('缺少畫面')};
+ const txt=(el,s)=>el.querySelector(s)?.textContent?.trim()??'';
+ const btn=s=>[...document.querySelectorAll('.main-tabs button')].find(x=>x.textContent.includes(s));
+ const during=(k)=>document.querySelector(k);
+ try{
+  (await wait(()=>btn('校務月曆'))).click();
+  await wait(()=>during('.cal-cell[data-date="'+daysWanted[0]+'"]'));
+  const all=daysWanted.map(date=>{
+   const cell=during('.cal-cell[data-date="'+date+'"]');if(!cell)throw Error('缺少月曆日期');
+   return [...cell.querySelectorAll(':scope > .school-event-list > details > summary')].map(e=>e.textContent.trim()).filter(x=>x.length<=90&&x.length>0);
+  });
+  const switcher=await wait(()=>btn('當日課表')??btn('今日課表'));
+  switcher.click();
+  const day=[];
+  for(const date of daysWanted){
+   await wait(()=>during('.today-date-nav input')?.value===date);
+   const p=await wait(()=>during('.today-board'));
+   const raw=[...p.querySelectorAll('.today-badges strong,.today-badges span')].map(x=>x.textContent.trim());
+   const items=[...p.querySelectorAll('.today-item')].map(e=>[txt(e,'.today-item-time b'),txt(e,'.today-item-time small'),txt(e,':scope > strong')]).filter(e=>e[2]&&e[2]!=='—');
+   if(!raw.length)throw Error('欠缺循環日');
+   day.push({date,raw,items});
+   if(date!==daysWanted.at(-1))during('.today-date-nav button:last-child').click();
+  }
+  parent.postMessage({token,day,all},'*');
+ }catch{parent.postMessage({token,error:true},'*');}
+}
+function report(raw,customTitles){
+ if(!raw||raw.error||!Array.isArray(raw.day)||raw.day.length!==7||!Array.isArray(raw.all)||raw.all.length!==7)throw Error('未能驗齊七日畫面');
+ let held=0; const clean=(x,m)=>goodText(x,m)?x:null;
+ const byDay=raw.day.map((d,i)=>{
+   if(d.date!==dates[i]||!Array.isArray(d.raw)||!Array.isArray(d.items))throw Error('日期未核對');
+   const badge=d.raw.filter(x=>goodText(x,48)&&/循環周|第\s*\d+\s*周|非上課|單周|雙周|無循環日/.test(x)).join('・');
+   const items=d.items.filter(row=>{
+    if(!Array.isArray(row)||row.length!==3||!row.every((v,n)=>!!clean(v,n===2?55:36)))return false;
+    const [label,time,value]=row;
+    const course=/^[1-6][A-F]\s*(?:[｜|／/・-]\s*)?(?:中文|常識|視藝|早會|閱讀會)(?:\s*[/／]\s*(?:早會|閱讀會))?$/.test(value);
+    const duty=/^(?:[1-6][A-F]|崗\s*\d{1,2}|閱讀會|早會|班務|班主任課|[\d:：〜～ –-]+)(?:[\s\u3000（(/／｜]*(?:[1-6G]\/?F|樓層|雨操場|操場|課室|早會|閱讀會|[1-6][A-F]|班務)[\s\u3000）)/／｜]*)*$/i.test(value);
+    if(/^第\s*[1-9]\s*節$/.test(label)?course||/^(班務|班主任課)$/.test(value):duty||course)return true;
+    held++;return false;
+   });
+   const calendar=[...new Set(raw.all[i].filter(e=>{
+     if(!goodText(e))return false;
+     if(!customTitles.includes(e))return true;
+     if(/配合主題學習週活動[（(]班級經營課\s*3[）)]/.test(e))return true;
+     held++;return false;
+   }))];
+   return {date:d.date,badge,items,calendar};
+ });
+ return {byDay,held};
+}
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-app.js';
+import {getAuth,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-auth.js';
+import {getFirestore,doc,getDocFromServer} from 'https://www.gstatic.com/firebasejs/12.3.0/firebase-firestore.js';
+const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
+const app=initializeApp(config),auth=getAuth(app);
+const status=document.querySelector('#status'),out=document.querySelector('#out');
+const run=document.querySelector('#read');
+const hash='78c377ea8b89d989601843fa175805843be3dfe70f8aff72d19d6fd7d88252fa';
+let epoch=0;
+const esc=x=>JSON.stringify(x).replaceAll('<','\\u003c');
+function offlineView(code,conf){
+ const f=document.createElement('iframe'),token=crypto.randomUUID();
+ f.setAttribute('sandbox','allow-scripts');
+ f.hidden=true; f.referrerPolicy='no-referrer';
+ let timer;
+ const answer=new Promise((resolve,reject)=>{
+  const finish=(fn,x)=>{clearTimeout(timer);removeEventListener('message',on);f.remove();fn(x)};
+  const on=e=>{
+   if(e.source!==f.contentWindow||e.origin!=='null'||e.data?.token!==token)return;
+   finish(resolve,e.data);
+  };
+  addEventListener('message',on);
+  timer=setTimeout(()=>finish(reject,Error('課表畫面未完成')),14000);
+  const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'";
+  const a='<scr'+'ipt>',b='</scr'+'ipt>';
+  f.srcdoc='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><div id="root"></div>'+a+'('+bootView.toString()+')('+esc(conf)+');'+b+a+code+b+a+'('+scan.toString()+')('+esc({daysWanted:dates,token})+');'+b;
+  document.body.append(f);
+ });
+ return answer;
+}
+function show(data,stamp){
+ const h=(tag,s,where=out)=>{const a=document.createElement(tag);a.textContent=s;where.append(a);return a};
+ h('p','備份時間：'+new Intl.DateTimeFormat('zh-HK',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Hong_Kong'}).format(new Date(stamp))+'（香港時間）');
+ for(const d of data.byDay){
+  const sec=document.createElement('section');out.append(sec);
+  sec.className='day';
+  h('h2',d.date+' '+(d.badge||'（無循環日標示）'),sec);
+  for(const row of d.items) h('p',row.join('｜'),sec);
+  for(const e of d.calendar)h('p','月曆：'+e,sec);
+ }
+ if(data.held)h('p','有 '+data.held+' 條未覆核內容暫不顯示。');
+}
+onAuthStateChanged(auth,user=>{
+ epoch++; out.replaceChildren();
+ const ok=user?.providerData?.some(p=>p.providerId==='google.com')&&user?.emailVerified;
+ run.disabled=!ok;
+ status.textContent=ok?'有課表 Google 登入。請輸入本次預期學校電郵，再讀取。':'呢個瀏覽器未有課表嘅學校 Google 登入。未讀取資料。';
+});
+run.addEventListener('click',async()=>{
+ const user=auth.currentUser,expect=document.querySelector('#expected').value.trim().toLowerCase();
+ if(!user?.emailVerified||!user.providerData.some(p=>p.providerId==='google.com')||!expect||expect!==user.email?.toLowerCase()){
+  status.textContent='唔係本次預期學校帳戶，未讀取。';return;
+ }
+ const mark=++epoch;
+ run.disabled=true;out.replaceChildren();status.textContent='只讀伺服器備份，唔會還原……';
+ try{
+  const s=await getDocFromServer(doc(getFirestore(app),'users',user.uid,'backups','current'));
+  if(!s.exists()||s.metadata.fromCache||s.metadata.hasPendingWrites)throw Error('伺服器備份未確認');
+  if(mark!==epoch||auth.currentUser?.uid!==user.uid)return;
+  const {config,sourceAt,customTitles}=sanitized(s.data());
+  const staticFile=new URL('./index.html',location.href);
+  const file=await fetch(staticFile,{cache:'no-store',credentials:'omit',redirect:'error'});
+  if(!file.ok)throw Error('課表版本未確認');
+  const bytes=await file.arrayBuffer();
+  const hex=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+  if(hex!==hash)throw Error('正式課表已更新，停止預覽');
+  const html=new TextDecoder().decode(bytes);
+  const blocks=[...new DOMParser().parseFromString(html,'text/html').querySelectorAll('script:not([src])')].filter(s=>s.textContent.length>700000);
+  if(blocks.length!==1)throw Error('課表畫面未確認');
+  const result=report(await offlineView(blocks[0].textContent,config),customTitles);
+  if(mark!==epoch||auth.currentUser?.uid!==user.uid)return;
+  show(result,sourceAt);
+  status.textContent='完成一次伺服器備份試閱，並非每日同步。';
+ }catch(e){if(mark===epoch)status.textContent=['課表格式未確認','備份格式未確認','正式課表已更新，停止預覽','未能驗齊七日畫面','課表畫面未完成'].includes(e?.message)?e.message:'未能讀到可核對的備份。沒有還原或寫入。';}
+ finally{if(mark===epoch)run.disabled=false}
+});
+
+</script>
+</html>
