@@ -1,0 +1,106 @@
+<!doctype html><html lang="zh-HK"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-27MHWZQmv5nu76S0UZjsf+9NmDvBgw0+UWVRBtRlRnY='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>課表｜臨時唯讀核對</title>
+<style>body{font:1rem/1.6 system-ui,sans-serif;max-width:38rem;margin:auto;padding:1.2rem;background:#fffaf0;color:#292114}button,input,select,textarea{font:inherit;padding:.45rem;min-height:44px;max-width:100%;box-sizing:border-box}label{display:block;margin:.5rem 0}fieldset{margin:1rem 0;padding:1rem;border:1px solid #aa925e}button{background:#ffdf80;color:#292114;border:1px solid #765716;border-radius:.45rem}textarea{width:100%;height:4rem}#status{font-weight:bold}[hidden]{display:none!important}</style>
+</head><body>
+<h1>課表｜臨時唯讀核對</h1>
+<p>用你平時開課表嘅同一個瀏覽器。只讀呢部機嘅資料，唔會同步、還原或上傳內容。</p>
+<p>核對範圍：有日期嘅自訂月曆活動、課堂節次、日誌進度同功課。每日備忘同學生資料唔納入。</p>
+<fieldset id="panel" disabled><legend>產生核對摘要</legend>
+<label>裝置 <select id="device"><option value="">請揀裝置</option><option value="ipad">iPad</option><option value="pixel">Pixel</option></select></label>
+<label>同一對裝置用同一個配對碼 <input id="pair" type="text" size="35" spellcheck="false" autocomplete="off" maxlength="32" autocapitalize="off" placeholder="只喺兩部機輸入，唔好貼去聊天"></label>
+<button id="new" type="button">第一部機：產生配對碼</button>
+<p>將第一部機嘅配對碼帶去第二部機。唔好將配對碼一齊發出。</p>
+<button id="run" type="button">唯讀核對</button>
+</fieldset>
+<p id="status" role="status">準備中…</p>
+<section id="result" hidden><label>只分享核對摘要，唔好分享配對碼<textarea id="report" readonly></textarea></label>
+<button id="save" type="button">下載核對摘要</button></section>
+<p>有效期至香港時間 12 月 10 日晚上 11:59。<br><a href="./">返回課表</a></p>
+<script>
+"use strict";
+const date=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+const plain=x=>x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype;
+const text=(x,max=2000)=>typeof x==='string'&&x.length<=max;
+const safeId=x=>/^[\w-]{1,80}$/.test(x)&&!['__proto__','constructor','prototype'].includes(x);
+const domains=['calendar','lessons','journal'];
+function project(p){
+ if(!plain(p)||p.schemaVersion!==17)throw Error('unsupported planner schema');
+ const out=Object.fromEntries(domains.map(k=>[k,new Map()]));
+ const calendar=p.customCalendarEvents;
+ if(!Array.isArray(calendar)||calendar.length>1500)throw Error('invalid calendar');
+ for(const e of calendar){
+  if(!plain(e)||!text(e.id,80)||!safeId(e.id)||!text(e.title,260)||!e.title.trim()||!date(e.start)||!date(e.end??e.start)||(e.end??e.start)<e.start)throw Error('invalid event');
+  if(e.type!==undefined&&!text(e.type,40))throw Error('invalid category');
+  if(out.calendar.has(e.id))throw Error('duplicate event id');
+  out.calendar.set(e.id,{title:e.title,start:e.start,end:e.end??e.start,type:e.type??null});
+ }
+ const table=p.daySubjects,ninth=p.ninthSubjects;
+ if(!Array.isArray(table)||table.length!==6||!table.every(r=>Array.isArray(r)&&r.length===8&&r.every(x=>text(x,260)))||
+    !Array.isArray(ninth)||ninth.length!==5||!ninth.every(x=>text(x,260)))throw Error('incomplete academic timetable');
+ table.forEach((row,i)=>row.forEach((v,j)=>out.lessons.set('day'+(i+1)+'-slot'+(j+1),v)));
+ ninth.slice(0,4).forEach((v,i)=>out.lessons.set('weekday'+(i+1)+'-slot9',v));
+ if(!plain(p.lessonNotes))throw Error('journal unavailable');
+ for(const [key,value] of Object.entries(p.lessonNotes)){
+  const m=key.match(/^(\d{4}-\d{2}-\d{2})-[0-8]-[ph]$/);
+  if(!m)continue; // Daily memo can contain pupil follow-ups, deliberately outside initial check.
+  if(!date(m[1])||!text(value))throw Error('journal format requires review');
+  if(value!=='')out.journal.set(key,value);
+ }
+ return out;
+}
+const expiry=Date.parse('2026-12-10T16:00:00Z');
+const pairOK=s=>typeof s==='string'&&/^[0-9a-f]{32}$/i.test(s);
+const encoder=new TextEncoder();
+const toHex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+async function readSummary(raw,device,pair,now=Date.now()){
+ if(now>=expiry)throw Error('呢個臨時核對已結束。');
+ if(!['ipad','pixel'].includes(device)||!pairOK(pair))throw Error('請揀裝置，並填好同一個配對碼。');
+ if(typeof raw!=='string'||raw.length===0)throw Error('呢個瀏覽器讀唔到本機課表。請用平時開課表嘅同一個瀏覽器。');
+ if(raw.length>4_000_000)throw Error('本機資料格式未能核對，冇產生摘要。');
+ let p,domain;
+ try{p=JSON.parse(raw);domain=project(p);if(!text(p.term,100)||!p.term||!['full','half'].includes(p.dayMode))throw Error();}
+ catch{throw Error('本機課表格式未能核對，冇產生摘要。');}
+ const bytes=Uint8Array.from(pair.match(/../g),x=>parseInt(x,16));
+ const key=await crypto.subtle.importKey('raw',bytes,{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const hmac=async value=>toHex(await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify(value)))).slice(0,32);
+ const out={v:1,device,pairTag:await hmac(['compare-pair',1]),schoolTermTag:await hmac(['term-mode',p.term,p.dayMode]),domains:{}};
+ for(const [name,rows] of Object.entries(domain)){
+  if(rows.size>5000)throw Error('項目超出臨時核對上限，冇產生摘要。');
+  const records=await Promise.all([...rows].map(async([id,value])=>await hmac(['id',name,id])+':'+await hmac(['value',name,id,value])));
+  out.domains[name]=records.sort();
+ }
+ return out;
+}
+if(typeof document!=='undefined'){
+ const by=s=>document.getElementById(s);
+ function update(s){by('status').textContent=s;}
+ if(Date.now()>=expiry)update('呢個臨時核對已結束。');
+ else if(!crypto?.subtle)update('呢個瀏覽器未能安全產生摘要。');
+ else{
+  by('panel').disabled=false;update('揀裝置及輸入配對碼，然後撳「唯讀核對」。');
+  const invalidate=()=>{by('report').value='';by('result').hidden=true;};
+  by('device').onchange=invalidate;by('pair').oninput=invalidate;
+  by('new').onclick=()=>{invalidate();by('pair').value=toHex(crypto.getRandomValues(new Uint8Array(16)));by('pair').select();update('配對碼已產生。另一部機要用同一個碼。');};
+  by('run').onclick=async()=>{
+   invalidate();by('panel').disabled=true;
+   try{
+    if(Date.now()>=expiry)throw Error('呢個臨時核對已結束。');
+    if(!['ipad','pixel'].includes(by('device').value)||!pairOK(by('pair').value.trim()))throw Error('請揀裝置，並填好同一個配對碼。');
+    const record=await readSummary(localStorage.getItem('hk-school-planner-v3'),by('device').value,by('pair').value.trim());
+    by('report').value=JSON.stringify(record);by('result').hidden=false;
+    const d=record.domains;
+    update('摘要完成：自訂活動 '+d.calendar.length+' 項、課堂 '+d.lessons.length+' 格、日誌 '+d.journal.length+' 欄。冇上傳或改動。');
+   }catch(e){update(e.message);}
+   finally{by('panel').disabled=Date.now()>=expiry;}
+  };
+  by('save').onclick=()=>{
+   if(!by('report').value||Date.now()>=expiry)return;
+   const a=document.createElement('a'), url=URL.createObjectURL(new Blob([by('report').value],{type:'application/json'}));
+   a.href=url;a.download='課表唯讀核對-'+by('device').value+'.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  };
+ }
+}
+
+</script></body></html>
