@@ -1,0 +1,85 @@
+<!doctype html><html lang="zh-Hant-HK"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://www.gstatic.com/firebasejs/12.3.0/ 'sha256-giygzgp0fSBLaOOzNuoqmvVZvkQJSHrL2gNj9IE3pXs='; style-src 'unsafe-inline'; frame-src https://hk-school-timetable.firebaseapp.com; connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com; base-uri 'none'; form-action 'none'">
+<title>課表｜私人雲端試驗</title>
+<style>body{font:1.04rem/1.6 system-ui;max-width:36rem;margin:auto;padding:1.25rem}button{font:inherit;margin:.25rem;padding:.7rem}</style>
+<h1>私人雲端試驗</h1><p>只會寫入獨立試驗位置嘅假活動。唔會讀取正式月曆、課堂、日誌或備份。</p>
+<button type="button" id="read" disabled>唯讀核對</button><button type="button" id="write" disabled>執行一次試寫</button>
+<p id="status" role="status">核對課表登入狀態中…</p>
+<script src="https://www.gstatic.com/firebasejs/12.3.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.3.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.3.0/firebase-firestore-compat.js"></script>
+<script>const el=x=>document.getElementById(x);
+const release='calendar-guard-r3';
+const status=s=>el('status').textContent=s;
+let prepared=null,auth,db;
+const valid=g=>g?.enabled===true&&g.release===release&&['manual','imported'].includes(g.kind)&&
+ /^test-act-[A-Za-z0-9_-]{10,40}$/.test(g.id)&&/^[A-Za-z0-9_-]{10,40}$/.test(g.trial)&&
+ g.until?.toMillis()>Date.now()&&g.until.toMillis()-Date.now()<=20*60000;
+const ref=id=>db.collection('tdibFixtureV1').doc(id);
+const samePermit=(a,b)=>a.id===b.id&&a.trial===b.trial&&a.kind===b.kind&&a.until.toMillis()===b.until.toMillis();
+const server=s=>s.metadata.fromCache===false&&s.metadata.hasPendingWrites===false;
+function reset(){prepared=null;el('write').disabled=true;}
+function action(r){
+ if(!r)return {label:'測試活動 A',state:'live',revision:1};
+ if(r.state!=='live')return null;
+ if(r.revision===1&&r.label==='測試活動 A')return {label:'測試活動 B',state:'live',revision:2};
+ if(r.revision===2&&r.label==='測試活動 B')return {label:'',state:'removed',revision:3};
+ return null;
+}
+async function liveUser(){
+  const u=auth.currentUser;
+  if(!u||!u.emailVerified||(await u.getIdTokenResult()).signInProvider!=='google.com'||u.uid!==auth.currentUser?.uid)throw new Error('need-login');
+  return u.uid;
+}
+if(location.origin==='https://stellaaakkk-dotcom.github.io'&&location.pathname==='/hong-kong-school-timetable/tdib-activity-pilot.html'){
+ const app=firebase.initializeApp({
+    apiKey: "AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",
+    authDomain: "hk-school-timetable.firebaseapp.com",
+    projectId: "hk-school-timetable",
+    storageBucket: "hk-school-timetable.firebasestorage.app",
+    messagingSenderId: "515099084401",
+    appId: "1:515099084401:web:58f7fce0499c79c03e7dd0"
+  });
+ auth=app.auth();db=app.firestore();
+ auth.onAuthStateChanged(u=>{reset();el('read').disabled=!(u?.emailVerified);status(u?.emailVerified?'可先做唯讀核對。':'請喺平時用嘅瀏覽器登入課表，再返嚟。');});
+ el('read').onclick=async()=>{
+  reset();el('read').disabled=true;
+  try{
+   const uid=await liveUser();
+   const g=await ref('permit').get({source:'server'});
+   if(!server(g)||!valid(g.data())||auth.currentUser?.uid!==uid){status('未有有效試驗權限，冇寫入。');return;}
+   const p=g.data();
+   const s=await ref(p.id).get({source:'server'});
+   const current=s.exists?s.data():null;
+   if(!server(s)||auth.currentUser?.uid!==uid||!valid(p)||(current&&(current.trial!==p.trial||current.kind!==p.kind)))throw new Error('stale');
+   const change=action(current);
+   if(!change){status('試驗已完成或版本唔符合，冇寫入。');return;}
+   prepared={uid,p,base:current?.revision??0,mutation:crypto.randomUUID()};
+   el('write').disabled=false;
+   status('唯讀核對完成。下一步：'+['','新增假活動','改名假活動','刪除假活動'][change.revision]+'。仍未寫入。');
+  }catch{status('未能核實試驗權限或帳戶，冇寫入。');}
+  finally{el('read').disabled=!auth.currentUser?.emailVerified;}
+ };
+ el('write').onclick=async()=>{
+  const data=prepared;reset();if(!data)return;
+  el('read').disabled=true;
+  try{
+   const {uid,p,base,mutation}=data;if(await liveUser()!==uid)throw new Error('owner');
+   const result=await db.runTransaction(async tx=>{
+    const gate=(await tx.get(ref('permit'))).data();
+    if(auth.currentUser?.uid!==uid||!valid(gate)||!samePermit(gate,p))return 'closed';
+    const target=ref(p.id),snap=await tx.get(target);
+    if(auth.currentUser?.uid!==uid)return 'closed';
+    const cur=snap.exists?snap.data():null;if(cur?.mutation===mutation)return 'committed';
+    if((cur?.revision??0)!==base||(cur&&(cur.kind!==p.kind||cur.trial!==p.trial)))return 'stale';
+    const next=action(cur);if(!next)return 'closed';
+    tx.set(target,{...next,kind:p.kind,trial:p.trial,mutation});
+    return 'committed';
+   });
+   status(result==='committed'?'已完成一個測試步驟，冇改正式課表。':'試驗結束或版本已變，冇覆蓋資料。');
+  }catch{status('未取得寫入確認；請先唯讀核對，唔好重複提交。');}
+  finally{el('read').disabled=!auth.currentUser?.emailVerified;}
+ };
+}
+</script>
