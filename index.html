@@ -529,7 +529,19 @@ function report(raw,customTitles){
     const [label,time,value]=row;
     const course=/^[1-6][A-F]\s*(?:[｜|／/・-]\s*)?(?:中文|常識|視藝|早會|閱讀會)(?:\s*[/／]\s*(?:早會|閱讀會))?$/.test(value);
     const duty=/^(?:[1-6][A-F]|崗\s*\d{1,2}|閱讀會|早會|班務|班主任課|[\d:：〜～ –-]+)(?:[\s\u3000（(/／｜]*(?:[1-6G]\/?F|樓層|雨操場|操場|課室|早會|閱讀會|[1-6][A-F]|班務)[\s\u3000）)/／｜]*)*$/i.test(value);
-    if(/^第\s*[1-9]\s*節$/.test(label)?course||/^(班務|班主任課)$/.test(value):duty||course)return true;
+    // Keep timetable work labels, not arbitrary notes. Extend only the ninth-period
+    // and roster vocabularies; the original course filter still governs periods 1–8.
+    const normalized=value.normalize('NFKC').trim();
+    const parts=normalized.split(/\s*[／/、;；｜|]\s*/u);
+    const ninthPart=/^(?:[1-6]\s*[A-F]\s*(?:[-:：]\s*)?)?(?:班務|班主任課|班級經營(?:課|活動)?(?:\s*[1-9])?|班會|德育(?:課)?|閱讀(?:課|會)?|體育(?:課)?|活動課|中文|英文|數學|常識|視藝|人文|科學|音樂|電腦|圖書|普通話)$/u;
+    const ninthEnrichment=/^[1-6]\s*[A-F]\s*(?:中(?:文)?|英(?:文|語)?|數(?:學)?)\s*鞏(?:固(?:課)?)?$/u;
+    const ninth=/^第\s*9\s*節$/.test(label)&&parts.every(x=>ninthPart.test(x)||ninthEnrichment.test(x));
+    const knownDuty=/^(?:課前當值（7:(?:25|40)開始）|小息[（(][一二][）)]|午膳[（(][上下]更[）)]|放學當值)$/u.test(label);
+    const post=/^(?:(?:第\s*)?\d{1,2}\s*(?:號)?崗(?:位)?|崗(?:位)?\s*(?:[:：#]\s*)?\d{1,2}(?:\s*號)?|[1-6G]\s*\/?\s*F|地下|[一二三四五六1-6]樓|樓層|雨操場|操場|課室|走廊|樓梯(?:口)?|大堂|校門|校門口|小食部|洗手間(?:外)?|禮堂|等候區|排隊區|有蓋操場|[1-6][A-F])$/iu;
+    const roster=knownDuty&&normalized.split(/[\s]*[(）)（／/、;；｜|\-–:：][\s]*/u).filter(Boolean).length>0
+      && normalized.replace(/([1-6G])\s*\/\s*F/gi,'$1F').split(/[\s]*[(）)（／/、;；｜|\-–][\s]*/u).filter(Boolean)
+       .every(x=>post.test(x)||x.trim().split(/\s+(?=[一二三四五六1-6G]|樓層|操場|雨操場|課室|走廊|大堂|校門)/u).every(y=>post.test(y)));
+    if(/^第\s*[1-9]\s*節$/.test(label)?course||/^(班務|班主任課)$/.test(value)||ninth:duty||course||roster)return true;
     held++;return false;
    });
    const calendar=[...new Set(raw.all[i].filter(e=>{
