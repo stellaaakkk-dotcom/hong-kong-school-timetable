@@ -75,6 +75,56 @@ export function attachOwnerTransport({binding,lease,io,store,locks,original}){
    save({schema,scope,base,revision:1,snapshot:server,...p});return 'ready';
   }));
  }
+ // Candidate-only two-step adoption for a device behind on reviewed diary dates.
+ // It creates an isolated local pair; it never replaces the legacy storage or writes to the cloud.
+ let adoption;
+ async function diaryCandidate(reviewedDates){
+  if(await active()!==true||load()||!freshSession())return null;
+  const basis=original(),base=await digest(basis);
+  const local={plan:copy(basis.plan),manual:{rows:copy(basis.manual),drafts:[]}};
+  if(basis.pending!==0||opList(local).length)return null;
+  checkPair(local,scope);
+  const expected=await makeRows({...basis,term:scope.localTerm});
+  const server=await view.read();
+  const projection=d=>server.rows[d].filter(x=>x.value!==null).map(({id,value})=>({id,value}));
+  const projected=d=>expected[d].map(({id,value})=>({id,value}));
+  if(streams.some(d=>d!=='journal'&&!equal(projection(d),projected(d))))return null;
+  const mine=new Map(expected.journal.map(x=>[x.id,x.value]));
+  const theirs=new Map(projection('journal').map(x=>[x.id,x.value]));
+  // A date receipt isn't approval to delete local progress or homework fields.
+  if([...mine.keys()].some(k=>!theirs.has(k)))return null;
+  const changed=[...theirs].filter(([k,v])=>mine.get(k)!==v);
+  const dates=[...new Set(changed.map(([k])=>k.slice(0,10)))].sort();
+  if(!dates.length||!equal(dates,reviewedDates))return null;
+  for(const [k,v] of changed)local.plan.lessonNotes[k]=v;
+  const readback=await makeRows({plan:local.plan,manual:local.manual.rows,term:scope.localTerm,pending:0});
+  if(streams.some(d=>!equal(readback[d].map(({id,value})=>({id,value})),projection(d))))return null;
+  const latest=await view.read();
+  if(!sameRead(server,latest)||!await active()||!freshSession()||load()||base!==await originalSeal())return null;
+  return {base,server,local};
+ }
+ async function previewDiaryAdoption(dates){
+  return syncLock(()=>pairLock(async()=>{
+   adoption=undefined;
+   if(!Array.isArray(dates)||!dates.length||!dates.every(d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)))return {state:'held'};
+   const reviewed=[...dates].sort();
+   const candidate=await diaryCandidate(reviewed);
+   if(!candidate)return {state:'held'};
+   const ticket=Object.freeze({state:'preview',dates:Object.freeze(reviewed)});
+   adoption={ticket,...candidate};
+   return ticket;
+  }));
+ }
+ async function confirmDiaryAdoption(ticket){
+  return syncLock(()=>pairLock(async()=>{
+   if(!adoption||adoption.ticket!==ticket)return 'held';
+   const old=adoption;adoption=undefined;
+   const candidate=await diaryCandidate(ticket.dates);
+   if(!candidate||old.base!==candidate.base||!sameRead(old.server,candidate.server))return 'held';
+   save({schema,scope,base:candidate.base,revision:1,snapshot:candidate.server,...candidate.local});
+   return 'ready';
+  }));
+ }
  // Exact editor port: the same lock covers local paired state and acknowledgements.
  // No legacy key, backup, or candidate of another account can be accessed via it.
  async function open(){
@@ -132,5 +182,5 @@ export function attachOwnerTransport({binding,lease,io,store,locks,original}){
    return {raw:JSON.stringify(raw),versions:copy(server.versions),pending:false};
   }));
  }
- return Object.freeze({adopt,synchronize,open,archiveCapture,canPublish:()=>safe(load()),view,inspect:()=>{matches();return load();},editorLock:pairLock});
+ return Object.freeze({adopt,previewDiaryAdoption,confirmDiaryAdoption,synchronize,open,archiveCapture,canPublish:()=>safe(load()),view,inspect:()=>{matches();return load();},editorLock:pairLock});
 }
