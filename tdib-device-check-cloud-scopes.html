@@ -1,0 +1,107 @@
+<!doctype html><html lang="zh-Hant-HK"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.gstatic.com 'sha256-lt87vfhsMLSRD+R4T5KK6IaSShHQWMW/52P5B75kSCI='; connect-src https://*.googleapis.com; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; worker-src 'none'">
+<title>課表｜唯讀核對雲端</title><style>body{font:1.04rem/1.6 system-ui;max-width:38rem;margin:1.2rem auto;padding:1rem}button,textarea{font:inherit;margin:.5rem 0}textarea{width:98%;min-height:8rem}</style>
+<h1>唯讀核對 Pixel 同雲端</h1><p>用已登入學校帳戶、平時開課表嘅 Pixel 瀏覽器。今次一次過核對課堂、日誌進度同功課、自訂活動及 Word 匯入活動。只顯示備份時間同各類是否一致，唔顯示內容，唔上載或還原。</p><button id="go" type="button" disabled>唯讀核對雲端課表</button><p id="status" role="status"></p><label for="out">核對結果</label><textarea id="out" readonly></textarea><script src="./firebase-bootstrap.js?v=2870"></script><script type="module">import {makeRows,streams} from './tdib-sync-core-r1/formal-review-stage/joined-owner/rows.js';
+import {academicTermTag} from './tdib-sync-core-r1/formal-review-stage/active-owner/term.js';
+import {canonical} from './tdib-sync-core-r1/joint-cutover-stage/canonical.js';
+
+const PLAN='hk-school-planner-v3', MANUAL='hk-school-calendar-activity-logs-v1';
+const QUEUE='hk-school-calendar-activity-pending-v1';
+const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+const label=/^(pixel|other-device|cloud)$/;
+export async function makeReceipt({plan,manual,pending},code,device,clock){
+  if(typeof code!=='string'||!/^[a-f0-9]{32}$/.test(code)||!label.test(device)||!Number.isSafeInteger(clock))throw Error('input');
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(code.match(/../g),n=>parseInt(n,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const mac=async x=>hex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(canonical(x))));
+  const rows=await makeRows({plan,manual,pending,term:plan?.term});
+  const term=await academicTermTag(plan.term);
+  return {version:1,device,checkedAt:clock,run:await mac(['cutover-run-v1']),
+    term:await mac(['term-v1',term,plan.dayMode??null]),
+    scopes:Object.fromEntries(await Promise.all(streams.map(async s=>[s,await mac([s,rows[s]])])))};
+}
+export async function localReceipt(storage,code,device,clock=Date.now){
+  if(device==='cloud')throw Error('local-only');
+  const capture=()=>[PLAN,MANUAL,QUEUE].map(k=>storage.getItem(k));
+  const input=capture();
+  if(!input[0]||input.some(x=>x!==null&&x.length>4_000_000))throw Error('unreadable');
+  const queue=JSON.parse(input[2]??'[]');
+  if(!Array.isArray(queue)||queue.length)throw Error('pending');
+  const state={plan:JSON.parse(input[0]),manual:JSON.parse(input[1]??'[]'),pending:0};
+  const receipt=await makeReceipt(state,code,device,clock());
+  if(capture().some((x,i)=>x!==input[i]))throw Error('changed');
+  return receipt;
+}
+export function compareReceipts(reports,now){
+  const h=/^[a-f0-9]{64}$/;
+  if(!Array.isArray(reports)||reports.length!==3||!['pixel','other-device','cloud'].every(x=>reports.some(r=>r?.device===x)))throw Error('missing source');
+  if(reports.some(r=>r.version!==1||!Number.isSafeInteger(r.checkedAt)||r.checkedAt>now||now-r.checkedAt>600000||
+     !h.test(r.run)||!h.test(r.term)||!r.scopes||Object.keys(r.scopes).length!==streams.length||!streams.every(s=>h.test(r.scopes[s]))))throw Error('expired or invalid source');
+  if(reports.some(r=>r.run!==reports[0].run||r.term!==reports[0].term))throw Error('different comparison or term');
+  return {state:'compared',different:streams.filter(s=>reports.some(r=>r.scopes[s]!==reports[0].scopes[s]))};
+}
+
+
+const lanes=['lessons','journal','manual','imported'];
+const maxRows=1500;
+const server=s=>s?.metadata?.fromCache===false&&s.metadata.hasPendingWrites===false;
+
+// Reads only the current authenticated owner's two established timetable sources.
+export async function checkCloudScopes({firebase,storage,code}){
+ const app=firebase?.app(),auth=app?.auth(),db=app?.firestore(),u=auth?.currentUser;
+ const project='hk-school-timetable';
+ if(app?.options.projectId!==project||auth?.app!==app||db?.app!==app||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(u?.uid??'')||u.emailVerified!==true)throw Error('sign in');
+ const info=await u.getIdTokenResult();
+ const ok=()=>auth.currentUser===u&&Date.parse(info.expirationTime)>Date.now()+1000;
+ if(info.signInProvider!=='google.com'||info.claims?.sub!==u.uid||info.claims?.aud!==project||
+    info.claims?.iss!=='https://securetoken.google.com/'+project||!ok())throw Error('sign in');
+ const base='users/'+u.uid;
+ const doc=db.doc(base+'/backups/current');
+ const activities=db.collection(base+'/calendarActivityLogs').limit(maxRows);
+ async function read(){
+  if(!ok())throw Error('sign in');
+  const [backup,calendar]=await Promise.all([doc.get({source:'server'}),activities.get({source:'server'})]);
+  if(!ok()||!backup.exists||!server(backup)||!server(calendar)||!Array.isArray(calendar.docs)||calendar.docs.length>=maxRows)throw Error('unverified');
+  const {payload,updatedAt}=backup.data();
+  if(typeof payload!=='string'||payload.length>4_000_000||typeof updatedAt!=='string'||!Number.isFinite(Date.parse(updatedAt)))throw Error('unverified');
+  const manual=calendar.docs.map(d=>{
+   if(!server(d))throw Error('unverified');
+   const {date,category,title}=d.data();
+   return {id:d.id,date,category,title};
+  }).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  return {payload,updatedAt,manual};
+ }
+ const clock=Date.now();
+ const first=await localReceipt(storage,code,'pixel',()=>clock);
+ const before=await read();
+ const cloud=await makeReceipt({plan:JSON.parse(before.payload),manual:before.manual,pending:0},code,'cloud',clock);
+ const after=await read();
+ const last=await localReceipt(storage,code,'pixel',()=>clock);
+ if(!ok()||canonical(before)!==canonical(after)||canonical(first)!==canonical(last))throw Error('changed');
+ if(last.term!==cloud.term)throw Error('term');
+ return {checked:'four scopes',sourceUpdatedAt:before.updatedAt,scopes:Object.fromEntries(lanes.map(s=>[s,last.scopes[s]===cloud.scopes[s]?'match':'different']))};
+}
+
+const ui=id=>document.getElementById(id);
+const alive=()=>location.origin==='https://stellaaakkk-dotcom.github.io'&&location.pathname==='/hong-kong-school-timetable/tdib-device-check-cloud-scopes.html'&&Date.now()<Date.parse('2026-12-10T00:00:00+08:00');
+if(alive()){
+ ui('go').disabled=false;
+ ui('go').onclick=async()=>{
+  ui('go').disabled=true; ui('out').value=''; ui('status').textContent='核對緊…';
+  let timer;
+  try{
+   if(!alive())throw Error('expired');
+   const run=async()=>{
+    const firebase=await window.__firebaseReadyPromise;
+    if(!alive()||!window.__firebaseAuthResolved)throw Error('sign in');
+    return checkCloudScopes({firebase,storage:localStorage,code:hex(crypto.getRandomValues(new Uint8Array(16)))});
+   };
+   const value=await Promise.race([run(),new Promise((resolve,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),25000)})]);
+   if(!alive())throw Error('expired');
+   ui('out').value=JSON.stringify(value);
+   ui('status').textContent='核對完成。結果只顯示各類資料係咪一致。';
+  }catch(e){ui('status').textContent=e.message==='sign in'?'未核實登入。請用平時開課表嘅瀏覽器。':e.message==='pending'?'有活動待同步，暫時未能核對。':'未能核實。冇還原或改動資料。';}
+  finally{clearTimeout(timer);ui('go').disabled=!alive();}
+ };
+}else ui('status').textContent='呢個臨時核對頁未開放或已結束。';
+</script></html>
