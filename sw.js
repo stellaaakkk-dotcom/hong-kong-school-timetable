@@ -25,7 +25,7 @@ self.addEventListener("fetch", event => {
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
   if (request.mode === "navigate" &&
-      /\/(?:tdib-guard-check|tdib-device-check|tdib-activity-pilot)\.html$/.test(url.pathname)) {
+      /\/(?:tdib-guard-check|tdib-device-check|tdib-activity-pilot|tdib-owner-sync|tdib-rolling-reader)\.html$/.test(url.pathname)) {
     event.respondWith(fetch(request, {cache:"no-store"}).catch(() =>
       new Response("測試頁需要連線，未更改課表或任何資料。", {
         status:503, headers:{"Content-Type":"text/plain; charset=utf-8"}

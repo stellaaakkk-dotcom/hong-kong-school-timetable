@@ -11,13 +11,127 @@
 <p id="status" role="status">正在檢查獨立登入…</p><div id="result"></div>
 <script type="module">
 import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import {initializeAuth,browserLocalPersistence,onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+import {initializeAuth,browserLocalPersistence,onIdTokenChanged,onAuthStateChanged,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 import {doc,getFirestore,getDocFromServer} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 const config={apiKey:"AIzaSyBwR0RiIoTC-3vEc0t6Z45l8m4phzIJ5CY",authDomain:"hk-school-timetable.firebaseapp.com",projectId:"hk-school-timetable",storageBucket:"hk-school-timetable.firebasestorage.app",messagingSenderId:"515099084401",appId:"1:515099084401:web:58f7fce0499c79c03e7dd0"};
 
 const app=initializeApp(config,'tdib-independent-reader-v1');
 const auth=initializeAuth(app,{persistence:[browserLocalPersistence]});
-const ref=doc(getFirestore(app),'tdibSevenDayV1','rollingCurrentV1');
+// No owner/reader identity, secrets, or selected term in the served asset.
+// Rules grant only the already verified school owner an actual enrollment.
+const id=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(x);
+const phases=['frozen','active','paused'];
+const exact=(x,fields)=>x&&Object.keys(x).sort().join(',')===fields;
+const briefControl=['tdibReleaseMetaV1','readerControlV1'];
+const ownGate=u=>['candidateUsers',u,'gate','current'];
+const checkGate=(data,term,reader)=>exact(data,reader?'generation,phase':'generation,phase,term')&&
+ phases.includes(data.phase)&&id(data.generation)&&(reader||(id(term)&&data.term===term));
+const failed=()=>Error('fresh authenticated control unavailable');
+function privateBootstrap({config,appProject,origin,auth,subscribe,readServer,term,termTag=async s=>s,role,now=Date.now}){
+ if(config?.installed!==true)return {begin:async()=>({state:'off'}),close(){}};
+ if(origin!==config.origin||appProject!==config.project||!id(appProject)||!['owner','reader'].includes(role))throw failed();
+ let epoch=0,seen=false,closed=false,latched=new Set();
+ let signalReady;
+ const ready=new Promise(resolve=>{signalReady=resolve});
+ const stop=subscribe(()=>{epoch++;seen=true;signalReady();});
+ return Object.freeze({close(){closed=true;epoch++;signalReady();stop?.()},async begin({waitForAuth=false}={}){
+  if(waitForAuth&&!seen&&!closed)await ready;
+  if(!seen||closed)return {state:'held'};
+  const user=auth.currentUser,pin=epoch,uid=user?.uid,reader=role==='reader',boundTerm=reader?null:term();
+  if(!id(uid))return {state:'ordinary'};
+  const identity=()=>!closed&&pin===epoch&&user===auth.currentUser&&uid===auth.currentUser?.uid&&
+    (reader||boundTerm===term());
+  try{
+   const token=await user.getIdTokenResult(),c=token?.claims;
+   const expiry=Date.parse(token?.expirationTime),provider=token?.signInProvider;
+   const current=()=>identity()&&expiry>now()+1000;
+   if(!current()||!Number.isFinite(expiry)||typeof provider!=='string'||(reader&&provider!=='password')||c?.firebase?.sign_in_provider!==provider||
+    c?.sub!==uid||c?.aud!==appProject||c?.iss!=='https://securetoken.google.com/'+appProject)return {state:'held'};
+   const path=reader?briefControl:ownGate(uid);
+   async function freshSnapshot(path){
+    if(!current())throw failed();
+    const s=await readServer(path);
+    if(!current()||s?.metadata?.fromCache!==false||s.metadata.hasPendingWrites!==false||typeof s.data!=='function')throw failed();
+    return s;
+   }
+   const fetch=async path=>(await freshSnapshot(path)).data();
+   const data=await fetch(path);
+   const readers={
+    stillActive:current,
+    readStatus:()=>fetch(['tdibReleaseMetaV1','projectionCurrent']),
+    readCompactSnapshot:()=>freshSnapshot(['tdibSevenDayV1','rollingCurrentV1'])
+   };
+   if(data===undefined&&!latched.has(uid))return reader
+     ? Object.freeze({state:'off',...readers,readGate:()=>fetch(path)})
+     : Object.freeze({state:'off',account:uid,stillOrdinary:current});
+   if(!reader&&!(provider==='google.com'&&c.email_verified===true&&user.emailVerified===true))return {state:'held'};
+   latched.add(uid);
+   const pathTerm=reader?null:await termTag(boundTerm);
+   if(!current()||!checkGate(data,pathTerm,reader))return {state:'held'};
+   async function control(){
+    const next=await fetch(path);
+    if(!checkGate(next,pathTerm,reader))throw failed();
+    return next;
+   }
+   if(reader)return Object.freeze({state:data.phase,...readers,readGate:control});
+   const readGate=async()=>({account:uid,...await control(),source:'server',pending:false});
+   return Object.freeze({state:data.phase,selected:{account:uid,term:pathTerm,localTerm:boundTerm,generation:data.generation},readGate,
+    session:()=>current()?{verified:true,account:uid,term:pathTerm,epoch:pin,sessionEpoch:'auth-'+pin}:null,
+    async stillActive(){
+      try{const g=await control();return data.phase==='active'&&g.phase==='active'&&g.generation===data.generation;}
+      catch{return false}
+    }});
+  }catch{return {state:'held'};}
+ }});
+}
+
+// Reuse the app's auth instance. Never start a login or instantiate a second app.
+function ownerCompatBootstrap({firebase,config,origin,term,termTag,now}){
+ if(config?.installed!==true)return privateBootstrap({config});
+ const app=firebase.app(),auth=app.auth(),db=app.firestore();
+ if(auth.app!==app||db.app!==app)throw failed();
+ return privateBootstrap({config,appProject:app.options.projectId,origin,auth,term,termTag,now,role:'owner',
+  subscribe:fn=>auth.onIdTokenChanged(fn),readServer:path=>db.doc(path.join('/')).get({source:'server'})});
+}
+function readerModularBootstrap({app,auth,db,api,config,origin,now}){
+ if(config?.installed!==true)return privateBootstrap({config});
+ if(auth.app!==app||db.app!==app)throw failed();
+ return privateBootstrap({config,appProject:app.options.projectId,origin,auth,now,role:'reader',
+  subscribe:fn=>api.onIdTokenChanged(auth,fn),readServer:path=>api.getDocFromServer(api.doc(db,...path))});
+}
+
+async function readByReleaseControl(port,current,render){
+ const waiting=['waiting','未能核實新簡報；冇將舊資料當成最新。'];
+ const requireCurrent=()=>{if(!current())throw Error('expired reader')};
+ function receipt(x){
+  if(x===undefined)return null;
+  if(!x||typeof x.generation!=='string'||typeof x.sourceVersion!=='string'||
+   !Number.isFinite(Date.parse(x.sourceVersion))||!Number.isSafeInteger(x.sourceRevision)||x.sourceRevision<1)
+   throw Error('unverified receipt');
+  return JSON.stringify([x.generation,x.sourceVersion,x.sourceRevision]);
+ }
+ const flag=x=>x===undefined?null:JSON.stringify([x.phase,x.generation]);
+ try{
+  const lease=await port.begin();
+  requireCurrent();
+  if(!lease?.stillActive?.()||typeof lease.readGate!=='function')return waiting;
+  const gate=await lease.readGate();
+  if((gate?.phase??'off')!==lease.state)return waiting;
+  const head=await lease.readStatus();
+  const compact=await lease.readCompactSnapshot();
+  const again=await lease.readStatus(),final=await lease.readGate();
+  requireCurrent();
+  if(!lease.stillActive()||flag(gate)!==flag(final)||receipt(head)!==receipt(again))return waiting;
+  if(!gate)return head===undefined?render(compact):waiting;
+  if(head&&(gate.generation!==head.generation||head.sourceVersion!==compact.data()?.sourceVersion))return waiting;
+  const value=render(compact);
+  if(gate.phase!=='active'||!head)
+   return value[0]==='verified'?['held','顯示上一份已核實簡報；雙向新版未確認。'+value[1]]:value;
+  return value;
+ }catch{return waiting;}
+}
+
+const privateRelease=readerModularBootstrap({app,auth,db:getFirestore(app),api:{doc,getDocFromServer,onIdTokenChanged},config:{"installed":true,"project":"hk-school-timetable","origin":"https://stellaaakkk-dotcom.github.io"},origin:location.origin});
 const el=id=>document.getElementById(id);
 const status=(state,text)=>{el('status').dataset.state=state;el('status').textContent=text};
 const form=el('login'),read=el('read'),logout=el('logout');
@@ -60,8 +174,10 @@ async function check(user){
   try{
     const identity=await user.getIdTokenResult();
     if(identity.signInProvider!=='password'){if(token===epoch)status('denied','請用獨立的 Firebase 唯讀帳戶登入。');return}
-    const snap=await Promise.race([getDocFromServer(ref),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),12000)})]);
-    if(token===epoch&&auth.currentUser?.uid===user.uid)status(...probeResult(snap));
+    let expired=false;
+    const valid=()=>!expired&&token===epoch&&auth.currentUser===user;
+    const value=await Promise.race([readByReleaseControl(privateRelease,valid,probeResult),new Promise((_,reject)=>{timer=setTimeout(()=>{expired=true;reject(Error('timeout'))},12000)})]);
+    if(valid())status(...value);
   }catch(e){if(token===epoch)status(...errorType(e))}
   finally{clearTimeout(timer);if(token===epoch)read.disabled=!auth.currentUser}
 }
