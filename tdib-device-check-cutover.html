@@ -1,0 +1,64 @@
+<!doctype html><html lang="zh-Hant-HK"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-9/w0OvMrw6IKpe4QANUTPs8SYLqXn3Uz9JEz45g3Biw='; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; worker-src 'none'">
+<title>課表啟用前｜唯讀核對</title><style>body{font:1.05rem/1.6 system-ui;max-width:38rem;margin:1.2rem auto;padding:1rem}fieldset,input,select,button,textarea{font:inherit;margin:.5rem 0}textarea{width:98%;min-height:8rem}</style>
+<h1>課表啟用前｜唯讀核對</h1><p>用同一配對碼喺兩部裝置核對。只讀取呢個瀏覽器嘅課堂、日誌進度／功課同月曆，同時檢查有冇活動待同步。只會顯示核對碼，唔會上載資料、啟用同步或還原課表。</p>
+<fieldset id="panel" disabled><label for="device">裝置</label> <select id="device"><option value="">請揀</option><option value="pixel">Pixel</option><option value="other-device">另一部裝置</option></select><br>
+<label for="code">配對碼</label> <input id="code" type="text" maxlength="32" autocomplete="off" spellcheck="false"><button id="new" type="button">產生配對碼</button><br>
+<button id="run" type="button">唯讀核對</button></fieldset><p role="status" id="status"></p><label for="receipt">核對結果</label><textarea id="receipt" readonly></textarea>
+<script type="module">import {makeRows,streams} from './tdib-sync-core-r1/formal-review-stage/joined-owner/rows.js';
+import {academicTermTag} from './tdib-sync-core-r1/formal-review-stage/active-owner/term.js';
+import {canonical} from './tdib-sync-core-r1/joint-cutover-stage/canonical.js';
+
+const PLAN='hk-school-planner-v3', MANUAL='hk-school-calendar-activity-logs-v1';
+const QUEUE='hk-school-calendar-activity-pending-v1';
+const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+const label=/^(pixel|other-device|cloud)$/;
+export async function makeReceipt({plan,manual,pending},code,device,clock){
+  if(typeof code!=='string'||!/^[a-f0-9]{32}$/.test(code)||!label.test(device)||!Number.isSafeInteger(clock))throw Error('input');
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(code.match(/../g),n=>parseInt(n,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const mac=async x=>hex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(canonical(x))));
+  const rows=await makeRows({plan,manual,pending,term:plan?.term});
+  const term=await academicTermTag(plan.term);
+  return {version:1,device,checkedAt:clock,run:await mac(['cutover-run-v1']),
+    term:await mac(['term-v1',term,plan.dayMode??null]),
+    scopes:Object.fromEntries(await Promise.all(streams.map(async s=>[s,await mac([s,rows[s]])])))};
+}
+export async function localReceipt(storage,code,device,clock=Date.now){
+  if(device==='cloud')throw Error('local-only');
+  const capture=()=>[PLAN,MANUAL,QUEUE].map(k=>storage.getItem(k));
+  const input=capture();
+  if(!input[0]||input.some(x=>x!==null&&x.length>4_000_000))throw Error('unreadable');
+  const queue=JSON.parse(input[2]??'[]');
+  if(!Array.isArray(queue)||queue.length)throw Error('pending');
+  const state={plan:JSON.parse(input[0]),manual:JSON.parse(input[1]??'[]'),pending:0};
+  const receipt=await makeReceipt(state,code,device,clock());
+  if(capture().some((x,i)=>x!==input[i]))throw Error('changed');
+  return receipt;
+}
+export function compareReceipts(reports,now){
+  const h=/^[a-f0-9]{64}$/;
+  if(!Array.isArray(reports)||reports.length!==3||!['pixel','other-device','cloud'].every(x=>reports.some(r=>r?.device===x)))throw Error('missing source');
+  if(reports.some(r=>r.version!==1||!Number.isSafeInteger(r.checkedAt)||r.checkedAt>now||now-r.checkedAt>600000||
+     !h.test(r.run)||!h.test(r.term)||!r.scopes||Object.keys(r.scopes).length!==streams.length||!streams.every(s=>h.test(r.scopes[s]))))throw Error('expired or invalid source');
+  if(reports.some(r=>r.run!==reports[0].run||r.term!==reports[0].term))throw Error('different comparison or term');
+  return {state:'compared',different:streams.filter(s=>reports.some(r=>r.scopes[s]!==reports[0].scopes[s]))};
+}
+
+const expected='https://stellaaakkk-dotcom.github.io';
+const by=id=>document.getElementById(id);
+const status=t=>{by('status').textContent=t};
+if(location.origin===expected&&Date.now()<1796832000000){
+  by('panel').disabled=false;
+  by('new').onclick=()=>{by('receipt').value='';by('code').value=hex(crypto.getRandomValues(new Uint8Array(16)));by('code').select();};
+  by('run').onclick=async()=>{
+    by('receipt').value='';by('panel').disabled=true;
+    try {
+      if(Date.now()>=1796832000000)throw Error('expired');
+      const current=await localReceipt(localStorage,by('code').value.trim().toLowerCase(),by('device').value);
+      by('receipt').value=JSON.stringify(current);
+      status('已產生核對碼。冇上載或改動。');
+    } catch(e){status(e.message==='pending'?'有活動未同步，今次唔做核對。':'未能核對，冇改動。請確認用返平時開課表嘅瀏覽器。');}
+    finally{by('panel').disabled=Date.now()>=1796832000000}
+  };
+} else status('唯讀核對未開放或已結束。');
+</script></html>
