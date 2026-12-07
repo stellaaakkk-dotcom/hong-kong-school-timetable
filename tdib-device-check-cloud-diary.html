@@ -1,0 +1,81 @@
+<!doctype html><html lang="zh-Hant-HK"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.gstatic.com 'sha256-8ZVqvoSs4imGPBLHAvYBgIwG/QiD0AYW8REPiWTrBJ4='; connect-src https://*.googleapis.com; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; worker-src 'none'">
+<title>課表｜核對 Pixel 同雲端日誌</title><style>body{font:1.04rem/1.6 system-ui;max-width:38rem;margin:1.2rem auto;padding:1rem}button,textarea{font:inherit;margin:.5rem 0}textarea{width:98%;min-height:8rem}</style>
+<h1>唯讀核對 Pixel 同雲端日誌</h1><p>用已登入學校帳戶嘅 Pixel 瀏覽器開。只讀自己嘅現有備份，比對日誌進度同功課；只顯示備份時間及有差異嘅日期。唔顯示原文、唔上載或還原。</p><button type="button" id="run" disabled>唯讀核對雲端日誌</button><p id="status" role="status"></p><label for="out">核對結果</label><textarea id="out" readonly></textarea><script src="./firebase-bootstrap.js?v=2870"></script><script type="module">import {makeRows} from './tdib-sync-core-r1/formal-review-stage/joined-owner/rows.js';
+import {academicTermTag} from './tdib-sync-core-r1/formal-review-stage/active-owner/term.js';
+import {canonical} from './tdib-sync-core-r1/joint-cutover-stage/canonical.js';
+const planKey='hk-school-planner-v3';
+const hex=x=>Array.from(new Uint8Array(x),n=>n.toString(16).padStart(2,'0')).join('');
+export async function scanDiaryDates(storage,code,device){
+  if(!/^[a-f0-9]{32}$/.test(code)||!['pixel','other-device'].includes(device))throw Error('input');
+  const raw=storage.getItem(planKey);
+  if(!raw||raw.length>4_000_000)throw Error('no diary');
+  const plan=JSON.parse(raw);
+  if(plan.schemaVersion!==17||!plan.lessonNotes)throw Error('no diary');
+  const {journal}=await makeRows({plan:{...plan,daySubjects:Array.from({length:6},()=>Array(8).fill('')),ninthSubjects:Array(4).fill(''),customCalendarEvents:[]},manual:[],term:plan.term,pending:0});
+  const key=await crypto.subtle.importKey('raw',Uint8Array.from(code.match(/../g),n=>parseInt(n,16)),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const tag=async x=>(hex(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(canonical(x))))).slice(0,32);
+  const groups=new Map();
+  for(const row of journal){const day=row.id.slice(0,10);if(!groups.has(day))groups.set(day,[]);groups.get(day).push(row);}
+  const days=await Promise.all([...groups].map(async([day,rows])=>[day,await tag(['journal-day',day,rows])]));
+  const result={v:1,device,run:await tag(['diary-dates-v1']),term:await tag([await academicTermTag(plan.term),plan.dayMode??null]),days};
+  if(storage.getItem(planKey)!==raw)throw Error('diary changed');
+  return result;
+}
+export function compareDiaryDates(a,b){
+  const valid=x=>x?.v===1&&Array.isArray(x.days)&&x.days.length<=1499&&x.days.every(row=>Array.isArray(row)&&row.length===2&&/^\d{4}-\d{2}-\d{2}$/.test(row[0])&&/^[a-f0-9]{32}$/.test(row[1]))&&new Set(x.days.map(x=>x[0])).size===x.days.length;
+  if(!valid(a)||!valid(b)||a.device===b.device||![a.device,b.device].every(x=>['pixel','other-device'].includes(x))||
+    !/^[a-f0-9]{32}$/.test(a.run)||a.run!==b.run||!/^[a-f0-9]{32}$/.test(a.term)||a.term!==b.term)throw Error('invalid pair');
+  const left=new Map(a.days),right=new Map(b.days);
+  return [...new Set([...left.keys(),...right.keys()])].filter(d=>left.get(d)!==right.get(d)).sort();
+}
+
+// Private receipt only. Fetch exactly the signed-in owner's existing backup.
+// No publish, restore, listener, or access to a different account.
+export async function checkCloudDiary({firebase,storage,code}){
+ const app=firebase?.app(),auth=app?.auth(),db=app?.firestore();
+ const u=auth?.currentUser;
+ if(app?.options.projectId!=='hk-school-timetable'||!u?.uid||u.emailVerified!==true||auth.app!==app||db.app!==app)throw Error('sign in');
+ const info=await u.getIdTokenResult();
+ const aud=app.options.projectId;
+ const ok=()=>auth.currentUser===u&&Date.parse(info.expirationTime)>Date.now()+1000;
+ if(info.signInProvider!=='google.com'||info.claims?.sub!==u.uid||info.claims?.aud!==aud||
+    info.claims?.iss!=='https://securetoken.google.com/'+aud||!ok())throw Error('sign in');
+ const ref=db.doc('users/'+u.uid+'/backups/current');
+ async function latest(){
+  const s=await ref.get({source:'server'});
+  if(!ok()||!s.exists||s.metadata?.fromCache!==false||s.metadata?.hasPendingWrites!==false)throw Error('not verified');
+  const backup=s.data();
+  if(typeof backup?.payload!=='string'||!Number.isFinite(Date.parse(backup.updatedAt)))throw Error('unreadable');
+  return backup;
+ }
+ const localFirst=await scanDiaryDates(storage,code,'pixel');
+ const before=await latest();
+ const cloud=await scanDiaryDates({getItem:()=>before.payload},code,'other-device');
+ const after=await latest();
+ const localLast=await scanDiaryDates(storage,code,'pixel');
+ if(!ok()||before.updatedAt!==after.updatedAt||before.payload!==after.payload||JSON.stringify(localFirst)!==JSON.stringify(localLast))throw Error('changed while checking');
+ return {checked:'diary only',sourceUpdatedAt:before.updatedAt,differentDates:compareDiaryDates(localLast,cloud)};
+}
+
+const el=id=>document.getElementById(id);
+const open=()=>location.origin==='https://stellaaakkk-dotcom.github.io'&&Date.now()<Date.parse('2026-12-10T00:00:00+08:00');
+if(open()){
+ el('run').disabled=false;
+ el('run').onclick=async()=>{
+  el('out').value='';el('run').disabled=true;
+  try{
+   if(!open())throw Error('expired');
+   const firebase=await window.__firebaseReadyPromise;
+   if(!open())throw Error('expired');
+   if(!window.__firebaseAuthResolved)throw Error('sign in');
+   const bytes=crypto.getRandomValues(new Uint8Array(16));
+   const checked=await checkCloudDiary({firebase,storage:localStorage,code:hex(bytes)});
+   if(!open())throw Error('expired');
+   el('out').value=JSON.stringify(checked);
+   el('status').textContent=checked.differentDates.length?'核對完成，以下只列有差異嘅日期。':'核對完成，日誌同雲端備份一致。';
+  }catch(e){el('status').textContent=e.message==='sign in'?'未核實登入。請用平時開課表嘅瀏覽器，確認返已登入學校帳戶。':'而家未能核實。冇改資料或還原備份。';}
+  finally{el('run').disabled=!open();}
+ };
+}else el('status').textContent='此頁未開放或已結束。';
+</script></html>
