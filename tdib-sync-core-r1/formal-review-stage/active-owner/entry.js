@@ -2,7 +2,7 @@ import {ownerCompatBootstrap} from '../private-bootstrap/control.js';
 import {createSchoolSiteIO} from '../browser-runtime/compat.js';
 import {browserArchiveWriter,browserReadLatestArchive} from '../browser-runtime/archive.js';
 import {browserPublishOnce} from '../browser-runtime/project.js';
-import {attachOwnerTransport} from '../joined-owner/runtime.js';
+import {attachOwnerTransport} from '../joined-owner/runtime.js?rev=receive-r2';
 import {academicTermTag} from './term.js';
 const main='hk-school-planner-v3', manual='hk-school-calendar-activity-logs-v1',outbox='hk-school-calendar-activity-pending-v1';
 const keys={plan:'hk-school-scoped-owner-view-plan-v1',manual:'hk-school-scoped-owner-view-manual-v1'};
@@ -33,7 +33,16 @@ export function attachActiveOwner({firebase,origin,expectedOrigin,project,store,
   io=createSchoolSiteIO(firebase,project);
   runtime=attachOwnerTransport({binding,lease,io,store,locks,original});
   const adopted=await runtime.adopt();
+  if(adopted==='review')return Object.freeze({state:'review',close:auth.close,
+   previewDiary:dates=>runtime.previewDiaryAdoption(dates),
+   async confirmDiary(ticket){
+    const status=await runtime.confirmDiaryAdoption(ticket);
+    return status==='ready'?openBound():{state:status};
+   }});
   if(adopted!=='ready')return {state:adopted,close:auth.close};
+  return openBound();
+ }
+ async function openBound(){
   const port=await runtime.open();
   if(!port)return {state:'held',close:auth.close};
   const misc=new Map();

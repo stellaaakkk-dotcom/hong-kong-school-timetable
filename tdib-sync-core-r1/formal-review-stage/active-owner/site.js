@@ -1,4 +1,5 @@
-import {attachActiveOwner} from './entry.js';
+import {attachActiveOwner} from './entry.js?rev=receive-r2';
+import {mountDiaryReceive} from './diary-ui.js?rev=receive-r2';
 import {core,extras,maker} from './plan-ui.js';
 const el=id=>document.getElementById(id);
 const show=(state,text)=>{const s=el('tdib-scope-status');s.dataset.state=state;s.textContent=text;};
@@ -22,6 +23,13 @@ async function boot(){
  const site=attachActiveOwner({firebase,origin:location.origin,expectedOrigin:cfg.origin,project:cfg.project,store:localStorage,locks:navigator.locks});
  let bound;
  try{bound=await deadline(site.open(),30000)}catch(e){site.close();throw e;}
+ if(bound.state==='review'&&typeof bound.previewDiary==='function'&&typeof bound.confirmDiary==='function'){
+  const close=mountDiaryReceive({panel:el('tdib-diary-receive'),input:el('tdib-diary-dates'),preview:el('tdib-diary-preview'),
+   confirm:el('tdib-diary-confirm'),summary:el('tdib-diary-summary'),bound,show,afterReady:openCandidate});
+  window.addEventListener('pagehide',()=>{close();bound.close();},{once:true});
+  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
+  return show('review','原有資料與雙向副本未完全一致；有已核對日期先可預覽接收日誌。');
+ }
  if(bound.state!=='candidate'){
   if(typeof bound.download==='function'){
    el('tdib-scope-buttons').hidden=false;
@@ -31,6 +39,9 @@ async function boot(){
   }else site.close();
   return show(bound.state,'雙向同步未開啟或資料未核對；保留原有課表。');
  }
+ return openCandidate(bound);
+}
+function openCandidate(bound){
  const props=(x,value)=>Object.defineProperty(window,x,{value,writable:false,configurable:false});
  props('__HK_SCOPED_OWNER_STORE',bound.shadow);
  props('__HK_SCOPED_OWNER_CONTEXT',Object.freeze({localTerm:bound.localTerm,editorLock:bound.editorLock}));
