@@ -1,0 +1,34 @@
+<!doctype html><html lang="zh-Hant-HK"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.gstatic.com 'sha256-L3TmZT+I+T6jtXk9+7zJpv+atSvLYvg1+7NE2oMtzeY='; connect-src https://*.googleapis.com; form-action 'none'; base-uri 'none'"><title>課表｜假資料演練</title><h1>假資料演練</h1><p>只會嘗試一齊切換兩個模擬開關。冇讀取真實課表，亦唔會開啟正式同步。</p><button id="go" disabled>試一次模擬切換</button><p id="state" role="status"></p><script src="./firebase-bootstrap.js?v=2870"></script><script type="module">const equal=(x,y)=>['generation','phase','receipt','sequence'].every(k=>x[k]===y[k])&&Object.keys(x).length===4&&Object.keys(y).length===4;
+const before=Object.freeze({generation:'fixture-browser-pilot',phase:'off',receipt:'none',sequence:0});
+const after=Object.freeze({...before,phase:'frozen',receipt:'fixture-browser-pilot-freeze',sequence:1});
+export async function pilot(firebase,clock=Date.now){
+ if(clock()>=Date.parse('2026-12-10T00:00:00Z'))throw Error('expired');
+ const app=firebase?.app();if(app?.options?.projectId!=='hk-school-timetable')throw Error('project');
+ const auth=app.auth(),db=app.firestore(),u=auth.currentUser;
+ if(auth.app!==app||db.app!==app||typeof u?.getIdTokenResult!=='function'||!u.emailVerified)throw Error('login');
+ const token=await u.getIdTokenResult();
+ const live=()=>auth.currentUser===u&&clock()<Date.parse('2026-12-10T00:00:00Z');
+ if(!live()||token.signInProvider!=='google.com'||token.claims?.sub!==u.uid||token.claims?.aud!==app.options.projectId||token.claims?.email_verified!==true)throw Error('login');
+ const pair=[db.doc('fixtureControls/owner'),db.doc('fixtureControls/reader')];
+ const validated=(snap,expected)=>snap?.exists&&snap.metadata?.fromCache===false&&snap.metadata.hasPendingWrites===false&&equal(snap.data(),expected);
+ const prior=await Promise.all(pair.map(r=>r.get({source:'server'})));
+ if(!live()||!prior.every(x=>validated(x,before)))throw Error('preflight');
+ await db.runTransaction(async tx=>{
+  const got=await Promise.all(pair.map(p=>tx.get(p)));
+  if(!live()||!got.every(x=>validated(x,before)))throw Error('changed');
+  pair.forEach(p=>tx.update(p,after));
+ });
+ const next=await Promise.all(pair.map(r=>r.get({source:'server'})));
+ if(!live()||!next.every(x=>validated(x,after)))throw Error('verify');
+ return '兩個模擬開關已一齊切換；正式課表冇改動。';
+}
+
+const button=document.getElementById('go'), out=document.getElementById('state');
+if(location.origin==='https://stellaaakkk-dotcom.github.io'&&location.pathname==='/hong-kong-school-timetable/tdib-synthetic-pair-pilot.html'&&Date.now()<Date.parse('2026-12-10T00:00:00Z')){
+ button.disabled=false;
+ button.addEventListener('click',async()=>{button.disabled=true;out.textContent='核對模擬開關緊…';
+  let t;try{const f=await Promise.race([window.__firebaseReadyPromise,new Promise((_,no)=>{t=setTimeout(()=>no(Error('timeout')),12000);})]);out.textContent=await pilot(f);}
+  catch{out.textContent='未能確認演練完成。正式課表不受影響，唔使重試。';}finally{clearTimeout(t);}
+ });
+}else out.textContent='演練未開放或已結束。';
+</script></html>
