@@ -3722,6 +3722,20 @@
     return {start,end};
   }
 
+  const ICS_CATEGORY='月曆匯入（.ics）';
+  const icsCategory=value=>typeof value==='string'&&value.length<=100?value.trim():'';
+  function existingIcsCategories(){
+    return [...new Set(state.activities.map(a=>icsCategory(a?.category)).filter(c=>c&&c!==ICS_CATEGORY))]
+      .sort((a,b)=>a.localeCompare(b,'zh-HK'));
+  }
+  function icsCategoryControls(a,cats){
+    const choices=a.icsAssigned&&!cats.includes(a.icsAssigned)?[a.icsAssigned,...cats]:cats;
+    const selectId='pe-activity-category-'+a.id;
+    return `<span class="pe-stat-row-actions" style="flex-wrap:wrap"><label for="${selectId}">活動類別</label><select id="${selectId}" data-ics-category>`+
+      `<option value="">${ICS_CATEGORY}</option>`+
+      choices.map(c=>`<option value="${esc(c)}"${c===a.icsAssigned?' selected':''}>${esc(c)}</option>`).join('')+
+      `</select><button type="button" data-save-ics-category="${a.id}">儲存類別</button></span>`;
+  }
   function activitiesInStatsDateRange(){
     const {start,end}=statsDateRange();
     const logged=state.activities.filter(a=>a.date&&a.date>=start&&a.date<=end);
@@ -3736,7 +3750,7 @@
       const last=a.end??a.start;
       if(typeof last!=='string'||!d.test(last)||last<a.start||last<start||a.start>end)continue;
       seen.add(a.id);
-      projected.push({id:a.id,date:a.start,end:last,title:a.title,category:'月曆匯入（.ics）',fromIcs:true});
+      projected.push({id:a.id,date:a.start,end:last,title:a.title,category:icsCategory(a.activityCategory)||ICS_CATEGORY,icsAssigned:icsCategory(a.activityCategory),fromIcs:true});
     }
     return [...logged,...projected];
   }
@@ -3834,7 +3848,7 @@
     page.print();
   }
 
-  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups=Object.create(null);items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}${a.fromIcs&&a.end!==a.date?` 至 ${fmt(a.end)}`:''}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small>${a.fromIcs?'<small>到校務月曆管理</small>':`<span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span>`}</div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
+  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups=Object.create(null),icsChoices=existingIcsCategories();items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}${a.fromIcs&&a.end!==a.date?` 至 ${fmt(a.end)}`:''}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small>${a.fromIcs?icsCategoryControls(a,icsChoices):`<span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span>`}</div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-save-ics-category]').forEach(b=>b.addEventListener('click',()=>{const category=b.parentElement.querySelector('[data-ics-category]').value;if(!category||existingIcsCategories().includes(category))window.dispatchEvent(new CustomEvent('tdib-ics-activity-category',{detail:{id:b.dataset.saveIcsCategory,category}}));}));out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
   window.addEventListener("tdib-local-plan-saved",renderStatsIfOpen);
   function openStatsModal(){ensureStatsModal().classList.add('open');refreshStatsCategoryOptions();renderStats()}
   function renderStatsIfOpen(){if(document.getElementById('pe-stats-modal')?.classList.contains('open')){refreshStatsCategoryOptions();renderStats()}}
