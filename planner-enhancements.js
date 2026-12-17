@@ -3707,7 +3707,7 @@
   function ensureStatsModal(){
     let modal=document.getElementById('pe-stats-modal');if(modal)return modal;
     modal=document.createElement('div');modal.id='pe-stats-modal';modal.className='pe-modal';
-    modal.innerHTML=`<div class="pe-dialog"><h3>📊 活動紀錄統計</h3><p class="pe-note">按類別檢視出現次數、日期，亦可直接為同一活動一次加入多個日期。</p><div class="pe-stat-quick-panel"><div class="pe-stat-quick-head"><b>⚡ 快速記錄同類活動</b><button type="button" id="pe-stat-quick-add">＋ 快速新增活動</button></div><small class="pe-note">例如同一項「家長面談」發生多日，可一次選好所有日期再儲存。</small></div><div class="pe-stat-toolbar"><select id="pe-stat-range"><option value="year">全學年</option><option value="term1">上學期</option><option value="term2">下學期</option><option value="month">本月</option></select><select id="pe-stat-category"><option value="">全部類型</option></select><input id="pe-stat-search" placeholder="搜尋類別／活動名稱"><div class="pe-stat-actions"><button id="pe-export-csv" title="匯出 CSV">CSV</button><button id="pe-print-stats" title="列印／儲存 PDF">PDF</button></div></div><div id="pe-stat-content"></div><div class="pe-actions"><button class="pe-btn" id="pe-manage-categories">管理活動類型</button><button class="pe-btn" id="pe-stat-close">關閉</button></div></div>`;
+    modal.innerHTML=`<div class="pe-dialog"><h3>📊 活動紀錄統計</h3><p class="pe-note">按類別檢視活動紀錄及已匯入的 .ics 活動。跨日 .ics 活動在同一統計範圍只計一次。</p><div class="pe-stat-quick-panel"><div class="pe-stat-quick-head"><b>⚡ 快速記錄同類活動</b><button type="button" id="pe-stat-quick-add">＋ 快速新增活動</button></div><small class="pe-note">例如同一項「家長面談」發生多日，可一次選好所有日期再儲存。</small></div><div class="pe-stat-toolbar"><select id="pe-stat-range"><option value="year">全學年</option><option value="term1">上學期</option><option value="term2">下學期</option><option value="month">本月</option></select><select id="pe-stat-category"><option value="">全部類型</option></select><input id="pe-stat-search" placeholder="搜尋類別／活動名稱"><div class="pe-stat-actions"><button id="pe-export-csv" title="匯出 CSV">CSV</button><button id="pe-print-stats" title="列印／儲存 PDF">PDF</button></div></div><div id="pe-stat-content"></div><div class="pe-actions"><button class="pe-btn" id="pe-manage-categories">管理活動類型</button><button class="pe-btn" id="pe-stat-close">關閉</button></div></div>`;
     document.body.appendChild(modal);modal.addEventListener('click',e=>{if(e.target===modal)closeModal(modal)});modal.querySelector('#pe-stat-close').addEventListener('click',()=>closeModal(modal));modal.querySelector('#pe-stat-quick-add').addEventListener('click',()=>openActivityQuickModal());modal.querySelector('#pe-manage-categories').addEventListener('click',openCategoryManager);modal.querySelector('#pe-stat-range').addEventListener('change',()=>{refreshStatsCategoryOptions();renderStats()});modal.querySelector('#pe-stat-category').addEventListener('change',renderStats);modal.querySelector('#pe-stat-search').addEventListener('input',renderStats);modal.querySelector('#pe-export-csv').addEventListener('click',exportActivitiesCsv);modal.querySelector('#pe-print-stats').addEventListener('click',printActivityStats);return modal;
   }
   function schoolYearBounds(){const[y,m]=hkToday().split('-').map(Number),sy=m>=8?y:y-1;return{year:[`${sy}-08-01`,`${sy+1}-07-31`],term1:[`${sy}-08-01`,`${sy}-12-31`],term2:[`${sy+1}-01-01`,`${sy+1}-07-31`]}}
@@ -3724,7 +3724,21 @@
 
   function activitiesInStatsDateRange(){
     const {start,end}=statsDateRange();
-    return state.activities.filter(a=>a.date&&a.date>=start&&a.date<=end);
+    const logged=state.activities.filter(a=>a.date&&a.date>=start&&a.date<=end);
+    let imported;
+    try{imported=JSON.parse(localStorage.getItem('hk-school-planner-v3')||'{}')?.customCalendarEvents}catch{}
+    if(!Array.isArray(imported))return logged;
+    const d=/^\d{4}-\d{2}-\d{2}$/;
+    const seen=new Set(), projected=[];
+    for(const a of imported){
+      if(!a||typeof a.id!=='string'||!/^ics-[a-f0-9]{32}$/.test(a.id)||seen.has(a.id)||
+        typeof a.start!=='string'||!d.test(a.start)||typeof a.title!=='string'||!a.title.trim())continue;
+      const last=a.end??a.start;
+      if(typeof last!=='string'||!d.test(last)||last<a.start||last<start||a.start>end)continue;
+      seen.add(a.id);
+      projected.push({id:a.id,date:a.start,end:last,title:a.title,category:'月曆匯入（.ics）',fromIcs:true});
+    }
+    return [...logged,...projected];
   }
 
   function refreshStatsCategoryOptions(){
@@ -3753,7 +3767,7 @@
   }
   function activityStatsRows(){
     return filteredActivities().map(a=>[
-      a.date,(a.category||'未分類').trim()||'未分類',a.title||'',a.note||''
+      (a.fromIcs&&a.end!==a.date)?a.date+' 至 '+a.end:a.date,(a.category||'未分類').trim()||'未分類',a.title||'',a.note||''
     ]).sort((a,b)=>a[0].localeCompare(b[0])||a[1].localeCompare(b[1],'zh-HK')||a[2].localeCompare(b[2],'zh-HK'));
   }
 
@@ -3820,7 +3834,8 @@
     page.print();
   }
 
-  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups=Object.create(null);items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small><span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span></div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
+  function renderStats(){const out=document.getElementById('pe-stat-content');if(!out)return;const items=filteredActivities(),groups=Object.create(null);items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));out.innerHTML=entries.length?entries.map(([cat,arr])=>`<details class="pe-stat-group" open><summary><span>${esc(cat)}</span><span>${arr.length} 次</span></summary><div class="pe-stat-list">${arr.sort((a,b)=>a.date.localeCompare(b.date)).map(a=>`<div class="pe-stat-item"><b>${fmt(a.date)}${a.fromIcs&&a.end!==a.date?` 至 ${fmt(a.end)}`:''}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small>${a.fromIcs?'<small>到校務月曆管理</small>':`<span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span>`}</div>`).join('')}</div></details>`).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
+  window.addEventListener("tdib-local-plan-saved",renderStatsIfOpen);
   function openStatsModal(){ensureStatsModal().classList.add('open');refreshStatsCategoryOptions();renderStats()}
   function renderStatsIfOpen(){if(document.getElementById('pe-stats-modal')?.classList.contains('open')){refreshStatsCategoryOptions();renderStats()}}
   async function deleteActivity(id,skipConfirm=false){
