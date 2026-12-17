@@ -141,6 +141,9 @@
       .pe-workflow-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:8px}
       .pe-stat-more>summary{cursor:pointer;padding:8px 10px}
       .pe-stat-more:not([open]) .pe-stat-older-hide,.pe-stat-more[open] .pe-stat-older-show{display:none}
+      #pe-activity-edit-modal [hidden]{display:none!important}
+      .pe-stat-item>small{min-width:0;overflow-wrap:anywhere}
+      @media(max-width:700px){.pe-stat-item{grid-template-columns:68px minmax(0,1fr)!important}.pe-stat-item>.pe-stat-row-actions{grid-column:2;display:flex;flex-wrap:wrap}}
       .pe-settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
       .pe-settings-grid button{min-height:42px}
 
@@ -2407,7 +2410,7 @@
     return m;
   }
   function openActivityQuickModal(seed={}){
-    const m=ensureActivityQuickModal();refreshCategoryList();quickActivityDates.clear();
+    const m=ensureActivityQuickModal();document.body.appendChild(m);refreshCategoryList();quickActivityDates.clear();
     document.getElementById('pe-quick-act-category').value=seed.category||document.getElementById('pe-stat-category')?.value||'';
     document.getElementById('pe-quick-act-title').value=seed.title||'';
     document.getElementById('pe-quick-act-note').value=seed.note||'';
@@ -3551,10 +3554,12 @@
     modal.innerHTML=`<div class="pe-dialog">
       <h3>✏️ 修改活動紀錄</h3>
       <div class="pe-grid">
-        <div class="pe-field"><label>日期</label><input id="pe-edit-act-date" type="date"></div>
-        <div class="pe-field"><label>活動類別</label><input id="pe-edit-act-category" list="pe-category-list"></div>
-        <div class="pe-field pe-full"><label>活動名稱</label><input id="pe-edit-act-title"></div>
-        <div class="pe-field pe-full"><label>備註</label><textarea id="pe-edit-act-note"></textarea></div>
+        <div class="pe-field"><label for="pe-edit-act-date">日期</label><input id="pe-edit-act-date" type="date"></div>
+        <div class="pe-field" id="pe-edit-act-end-field" hidden><label for="pe-edit-act-end">結束日期（跨日活動）</label><input id="pe-edit-act-end" type="date"></div>
+        <div class="pe-field" id="pe-edit-act-category-manual"><label for="pe-edit-act-category">活動類別</label><input id="pe-edit-act-category" list="pe-category-list"></div>
+        <div class="pe-field" id="pe-edit-act-category-ics" hidden><label for="pe-edit-act-ics-select">活動類別</label><select id="pe-edit-act-ics-select"></select></div>
+        <div class="pe-field pe-full"><label for="pe-edit-act-title">活動名稱</label><input id="pe-edit-act-title"></div>
+        <div class="pe-field pe-full"><label for="pe-edit-act-note">備註</label><textarea id="pe-edit-act-note"></textarea></div>
       </div>
       <div class="pe-actions">
         <button class="pe-btn danger" id="pe-edit-act-delete">刪除</button>
@@ -3567,21 +3572,30 @@
     modal.querySelector('#pe-edit-act-cancel').addEventListener('click',()=>closeModal(modal));
     modal.querySelector('#pe-edit-act-delete').addEventListener('click',async()=>{
       const id=modal.dataset.editId;
-      const rec=state.activities.find(x=>x.id===id);
-      if(!rec)return;
-      if(!confirm(`確定要刪除「${rec.title||'這項活動'}」？\n刪除後月曆、統計及今日工作台都會同步移除。`))return;
-      closeModal(modal);
-      await deleteActivity(id,true);
+      if(await deleteActivity(id)||!findStatsActivity(id))closeModal(modal);
+
     });
     modal.querySelector('#pe-edit-act-save').addEventListener('click',saveActivityEdit);
     return modal;
   }
 
   function openActivityEdit(id){
-    const rec=state.activities.find(x=>x.id===id);
+    const rec=findStatsActivity(id);
     if(!rec)return;
     const modal=ensureActivityEditModal();
+    document.body.appendChild(modal);
     modal.dataset.editId=id;
+    const ics=!!rec.fromIcs;
+    modal.querySelector('#pe-edit-act-end-field').hidden=!ics;
+    modal.querySelector('#pe-edit-act-category-manual').hidden=ics;
+    modal.querySelector('#pe-edit-act-category-ics').hidden=!ics;
+    modal.querySelector('#pe-edit-act-end').value=ics&&rec.end!==rec.date?rec.end:'';
+    if(ics){
+      const select=modal.querySelector('#pe-edit-act-ics-select');
+      const cats=[...new Set([...existingIcsCategories(),rec.icsAssigned].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-HK'));
+      select.replaceChildren(new Option(ICS_CATEGORY,''),...cats.map(c=>new Option(c,c)));
+      select.value=rec.icsAssigned;
+    }
     document.getElementById('pe-edit-act-date').value=rec.date||'';
     document.getElementById('pe-edit-act-category').value=rec.category||'';
     document.getElementById('pe-edit-act-title').value=rec.title||'';
@@ -3593,13 +3607,24 @@
   async function saveActivityEdit(){
     const modal=document.getElementById('pe-activity-edit-modal');
     const id=modal?.dataset.editId;
-    const rec=state.activities.find(x=>x.id===id);
+    const rec=findStatsActivity(id);
     if(!rec)return;
 
     const date=document.getElementById('pe-edit-act-date').value;
     const category=document.getElementById('pe-edit-act-category').value.trim();
     const title=document.getElementById('pe-edit-act-title').value.trim();
     const note=document.getElementById('pe-edit-act-note').value.trim();
+    if(rec.fromIcs){
+      const end=modal.querySelector('#pe-edit-act-end').value;
+      const chosen=modal.querySelector('#pe-edit-act-ics-select').value;
+      const validDay=s=>/^\d{4}-\d{2}-\d{2}$/.test(s)&&Number.isFinite(Date.parse(s))&&new Date(s).toISOString().slice(0,10)===s;
+      if(!validDay(date)||!title||(end&&(!validDay(end)||end<date)))return alert('請填寫有效日期及活動名稱；結束日期不可早於開始日期。');
+      if(title.length>260||note.length>2000)return alert('活動名稱最多 260 字，備註最多 2000 字。');
+      if(chosen&&chosen!==rec.icsAssigned&&!existingIcsCategories().includes(chosen))return alert('請重新選擇現有活動類別。');
+      changeIcsActivity({action:'edit',id,start:date,end,title,category:chosen,note});
+      closeModal(modal);
+      return;
+    }
     if(!date||!category||!title){alert('請填寫日期、活動類別及活動名稱。');return}
 
     Object.assign(rec,{date,category,title,note,updatedAt:new Date().toISOString()});
@@ -3730,31 +3755,31 @@
     return [...new Set(state.activities.map(a=>icsCategory(a?.category)).filter(c=>c&&c!==ICS_CATEGORY))]
       .sort((a,b)=>a.localeCompare(b,'zh-HK'));
   }
-  function icsCategoryControls(a,cats){
-    const choices=a.icsAssigned&&!cats.includes(a.icsAssigned)?[a.icsAssigned,...cats]:cats;
-    const selectId='pe-activity-category-'+a.id;
-    return `<span class="pe-stat-row-actions" style="flex-wrap:wrap"><label for="${selectId}">活動類別</label><select id="${selectId}" data-ics-category>`+
-      `<option value="">${ICS_CATEGORY}</option>`+
-      choices.map(c=>`<option value="${esc(c)}"${c===a.icsAssigned?' selected':''}>${esc(c)}</option>`).join('')+
-      `</select><button type="button" data-save-ics-category="${a.id}">儲存類別</button></span>`;
+  function changeIcsActivity(detail){
+    window.dispatchEvent(new CustomEvent('tdib-ics-activity-change',{detail}));
   }
-  function activitiesInStatsDateRange(){
-    const {start,end}=statsDateRange();
-    const logged=state.activities.filter(a=>a.date&&a.date>=start&&a.date<=end);
-    let imported;
-    try{imported=JSON.parse(localStorage.getItem('hk-school-planner-v3')||'{}')?.customCalendarEvents}catch{}
-    if(!Array.isArray(imported))return logged;
+  function projectIcsActivities(){
+    const imported=plannerState().customCalendarEvents;
+    if(!Array.isArray(imported))return [];
     const d=/^\d{4}-\d{2}-\d{2}$/;
     const seen=new Set(), projected=[];
     for(const a of imported){
       if(!a||typeof a.id!=='string'||!/^ics-[a-f0-9]{32}$/.test(a.id)||seen.has(a.id)||
         typeof a.start!=='string'||!d.test(a.start)||typeof a.title!=='string'||!a.title.trim())continue;
       const last=a.end??a.start;
-      if(typeof last!=='string'||!d.test(last)||last<a.start||last<start||a.start>end)continue;
+      if(typeof last!=='string'||!d.test(last)||last<a.start)continue;
       seen.add(a.id);
-      projected.push({id:a.id,date:a.start,end:last,title:a.title,category:icsCategory(a.activityCategory)||ICS_CATEGORY,icsAssigned:icsCategory(a.activityCategory),fromIcs:true});
+      projected.push({id:a.id,date:a.start,end:last,title:a.title,note:typeof a.activityNote==='string'?a.activityNote:'',category:icsCategory(a.activityCategory)||ICS_CATEGORY,icsAssigned:icsCategory(a.activityCategory),fromIcs:true});
     }
-    return [...logged,...projected];
+    return projected;
+  }
+  function findStatsActivity(id){
+    return state.activities.find(a=>a.id===id)||projectIcsActivities().find(a=>a.id===id);
+  }
+  function activitiesInStatsDateRange(){
+    const {start,end}=statsDateRange();
+    return [...state.activities.filter(a=>a.date&&a.date>=start&&a.date<=end),
+      ...projectIcsActivities().filter(a=>a.date<=end&&a.end>=start)];
   }
 
   function refreshStatsCategoryOptions(){
@@ -3852,11 +3877,11 @@
 
   function renderStats(){
     const out=document.getElementById('pe-stat-content');if(!out)return;
-    const items=filteredActivities(),groups=Object.create(null),icsChoices=existingIcsCategories();
+    const items=filteredActivities(),groups=Object.create(null);
     items.forEach(a=>(groups[(a.category||'未分類').trim()||'未分類']||=[]).push(a));
     const entries=Object.entries(groups).sort((a,b)=>b[1].length-a[1].length||a[0].localeCompare(b[0],'zh-HK'));
     const expanded=new Set([...out.querySelectorAll('details.pe-stat-more[open]')].map(e=>e.dataset.category));
-    const row=a=>`<div class="pe-stat-item"><b>${fmt(a.date)}${a.fromIcs&&a.end!==a.date?` 至 ${fmt(a.end)}`:''}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small>${a.fromIcs?icsCategoryControls(a,icsChoices):`<span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span>`}</div>`;
+    const row=a=>`<div class="pe-stat-item"><b>${fmt(a.date)}${a.fromIcs&&a.end!==a.date?` 至 ${fmt(a.end)}`:''}</b><small><strong>${esc(a.title||'')}</strong>${a.note?`<br>${esc(a.note)}`:''}</small><span class="pe-stat-row-actions"><button data-repeat-activity="${esc(a.id||'')}">＋再記錄</button><button data-edit-activity="${esc(a.id||'')}">修改</button><button data-delete-activity="${esc(a.id||'')}">刪除</button></span></div>`;
     out.innerHTML=entries.length?entries.map(([cat,arr])=>{
       const sorted=arr.sort((a,b)=>b.date.localeCompare(a.date)||String(b.createdAt||'').localeCompare(String(a.createdAt||'')));
       const latest=sorted.slice(0,5), older=sorted.slice(5);
@@ -3866,13 +3891,18 @@
           <summary><span class="pe-stat-older-show">展開較早 ${older.length} 條</span><span class="pe-stat-older-hide">收起較早紀錄</span></summary>
           <div class="pe-stat-list">${older.map(row).join('')}</div></details>`:''}</details>`;
     }).join(''):'<div class="pe-note">這個範圍暫時未有活動紀錄。</div>';
-    out.querySelectorAll('[data-save-ics-category]').forEach(b=>b.addEventListener('click',()=>{const category=b.parentElement.querySelector('[data-ics-category]').value;if(!category||existingIcsCategories().includes(category))window.dispatchEvent(new CustomEvent('tdib-ics-activity-category',{detail:{id:b.dataset.saveIcsCategory,category}}));}));out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=state.activities.find(x=>x.id===b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
+    out.querySelectorAll('[data-repeat-activity]').forEach(b=>b.addEventListener('click',()=>{const a=findStatsActivity(b.dataset.repeatActivity);if(a)openActivityQuickModal({category:a.category,title:a.title,note:a.note})}));out.querySelectorAll('[data-edit-activity]').forEach(b=>b.addEventListener('click',()=>openActivityEdit(b.dataset.editActivity)));out.querySelectorAll('[data-delete-activity]').forEach(b=>b.addEventListener('click',()=>deleteActivity(b.dataset.deleteActivity)))}
   window.addEventListener("tdib-local-plan-saved",renderStatsIfOpen);
   function openStatsModal(){const modal=ensureStatsModal();modal.querySelectorAll('details.pe-stat-more[open]').forEach(e=>{e.open=false});modal.classList.add('open');refreshStatsCategoryOptions();renderStats()}
   function renderStatsIfOpen(){if(document.getElementById('pe-stats-modal')?.classList.contains('open')){refreshStatsCategoryOptions();renderStats()}}
   async function deleteActivity(id,skipConfirm=false){
-    const rec=state.activities.find(x=>x.id===id);
+    const rec=findStatsActivity(id);
     if(!rec)return;
+    if(rec.fromIcs){
+      if(!confirm(`確定要刪除「${rec.title||'這項活動'}」？刪除後會由校務月曆和活動統計移除。`))return false;
+      changeIcsActivity({action:'delete',id});
+      return true;
+    }
     if(!skipConfirm && !confirm(`確定要刪除「${rec.title||'這項活動'}」？\n刪除後月曆、統計及今日工作台都會同步移除。`))return;
 
     state.activities=state.activities.filter(x=>x.id!==id);
