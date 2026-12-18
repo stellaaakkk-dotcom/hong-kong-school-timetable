@@ -864,6 +864,29 @@ function makePixelDryRun(date, accepted){
  }
  return {date,lessons,duties,withheld};
 }
+async function sealLocalDay(data, receiver, now = Date.now()) {
+ const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Hong_Kong'}).format(now);
+ const match=/^wwb1\.(\d{4}-\d{2}-\d{2})\.([A-Za-z0-9_-]{122})$/u.exec(receiver.trim());
+ if(data.date!==day||!match||match[1]!==day||!data.lessons.length&&!data.duties.length)throw Error('check');
+ const encode=x=>btoa(String.fromCharCode(...new Uint8Array(x))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/g,'');
+ const target=Uint8Array.from(atob(match[2].replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+ if(target.length!==91||encode(target)!==match[2])throw Error('key');
+ const key=await crypto.subtle.importKey('spki',target,{name:'ECDH',namedCurve:'P-256'},false,[]);
+ const ephemeral=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},true,['deriveBits']);
+ const epk=encode(await crypto.subtle.exportKey('spki',ephemeral.publicKey));
+ const kid=encode((await crypto.subtle.digest('SHA-256',target)).slice(0,16));
+ const salt=crypto.getRandomValues(new Uint8Array(32)), iv=crypto.getRandomValues(new Uint8Array(12));
+ const enc=new TextEncoder(), aad=enc.encode(JSON.stringify(['pixel-local-widget-v1',day,kid,epk]));
+ const shared=await crypto.subtle.deriveBits({name:'ECDH',public:key},ephemeral.privateKey,256);
+ const base=await crypto.subtle.importKey('raw',shared,'HKDF',false,['deriveKey']);
+ new Uint8Array(shared).fill(0);
+ const box=await crypto.subtle.deriveKey({name:'HKDF',hash:'SHA-256',salt,info:aad},base,{name:'AES-GCM',length:256},false,['encrypt']);
+ const expires=Date.parse(day+'T00:00:00+08:00')+86400000;
+ const ct=encode(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},box,enc.encode(JSON.stringify({
+  version:1,date:day,validUntil:expires,lessons:data.lessons,duties:data.duties
+ }))));
+ return {v:1,date:day,kid,epk,salt:encode(salt),iv:encode(iv),ct};
+}
 function installLocalWidgetPreview(bar,make){
  const button=make('button','Widget 今日預覽',bar);
  button.type='button';button.id='widget-today-open';button.style.marginInlineStart='.5rem';
@@ -877,8 +900,39 @@ function installLocalWidgetPreview(bar,make){
  const pilot=make('details','',dialog);pilot.id='widget-pixel-dry-run';
  make('summary','Pixel 一日唯讀預檢（本機）',pilot);
  const pilotNote=make('p','',pilot);const pilotRows=make('ul','',pilot);
+ const attach=make('div','',pilot);attach.hidden=true;
+ make('p','只試今日。請喺 Pixel 今日課表 App 複製接收碼，再喺呢度貼上。只會下載加密檔，唔會上傳；午夜後 App 唔會顯示。',attach);
+ const field=make('label','Pixel 接收碼 ',attach);
+ const receiving=make('input','',field);
+ receiving.type='text';receiving.autocomplete='off';receiving.spellcheck=false;receiving.maxLength=140;
+ receiving.style.cssText='max-width:100%;margin-block:.35rem';
+ const go=make('button','核對無誤，下載加密課表檔',attach);
+ go.type='button';go.id='widget-pixel-encrypted-export';
+ const exportStatus=make('p','',attach);exportStatus.setAttribute('role','status');
+ let review=null;
+ receiving.addEventListener('input',()=>{go.disabled=!review||!receiving.value;});
+ go.disabled=true;
+ go.addEventListener('click',async()=>{
+   if(!review||!pilot.open||!dialog.open||go.disabled)return;
+   const pending=review,receiver=receiving.value;
+   go.disabled=true;
+   try{
+    if(hkToday()!==pending.data.date||localStorage.getItem('hk-school-planner-v3')!==pending.source)throw Error('changed');
+    const sealed=await sealLocalDay(pending.data,receiver);
+    if(review!==pending||receiving.value!==receiver||!dialog.open||!pilot.open||hkToday()!==pending.data.date||
+       localStorage.getItem('hk-school-planner-v3')!==pending.source)throw Error('changed');
+    const url=URL.createObjectURL(new Blob([JSON.stringify(sealed)],{type:'application/json'}));
+    const a=make('a','',attach);
+    a.href=url;a.download='Pixel-今日課表-'+pending.data.date+'.json';
+    a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
+    receiving.value='';exportStatus.textContent='已準備下載。喺 Pixel 今日課表 App 撳「選擇加密課表檔」。';
+   }catch{exportStatus.textContent='接收碼、日期或課表未能核對，冇匯出。請重開預覽再試。';}
+   finally{go.disabled=!review||!receiving.value;}
+ });
+
  const close=make('button','關閉',dialog);close.type='button';close.style.marginBlockStart='.75rem';
- const clear=()=>{out.replaceChildren();pilotRows.replaceChildren();pilotNote.textContent='';pilot.open=false;status.textContent='';};
+ const clear=()=>{out.replaceChildren();pilotRows.replaceChildren();pilotNote.textContent='';pilot.open=false;status.textContent='';
+ review=null;attach.hidden=true;receiving.value='';go.disabled=true;exportStatus.textContent='';};
  const dismissed=()=>{if(dialog.open)dialog.close();clear();};
  close.addEventListener('click',dismissed);
  dialog.addEventListener('close',clear);
@@ -906,6 +960,10 @@ function installLocalWidgetPreview(bar,make){
    if(result.held)make('p','有 '+result.held+' 條未核實，唔會放入 Widget 摘要。',out);
    const safe=makePixelDryRun(date,accepted);
    const omitted=safe.withheld+result.held;
+   if(safe.lessons.length||safe.duties.length){
+    review={source:stored,data:{date:safe.date,lessons:safe.lessons,duties:safe.duties}};
+    attach.hidden=false;
+   }
    pilotNote.textContent='只在本機核對 · '+date+' · 未配對、未發送。'+(omitted?'另有 '+omitted+' 項未能納入試用摘要，需核對。':'');
    for(const row of safe.lessons)make('li',row.start+'　第 '+row.period+' 節　'+(row.classCode?row.classCode+' ':'')+row.subject,pilotRows);
    for(const row of safe.duties)make('li',row.start+'　'+row.slot+(row.post?'　崗'+row.post:''),pilotRows);
