@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-Hant-HK">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Widget 盒仔｜唯讀示範</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:light dark}body{margin:0;background:#f6f2e9;color:#241e19;font:14px/1.35 system-ui,sans-serif}
+main{max-width:440px;margin:auto;padding:10px 12px}.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+h1{font-size:clamp(16px,5vw,20px);margin:0}.tag{font-size:11px;font-weight:700;color:#544723;background:#efe2b9;border-radius:20px;padding:2px 6px;white-space:nowrap}
+.sub{margin:0 0 7px;color:#62564c;font-size:12px}.card{background:#fffcf5;border:1px solid #e3d8c8;border-radius:12px;padding:4px 8px;list-style:none;margin:0}
+li{display:grid;grid-template-columns: minmax(38px, auto) 1fr;gap:8px;padding:4px 0;align-items:baseline}li+li{border-top:1px solid #e3d8c8}
+time{font-size:12px;font-variant-numeric:tabular-nums;color:#62564c;white-space:nowrap}strong{font-weight:650;overflow-wrap:anywhere} footer{margin-top:5px;color:#62564c;font-size:11px}
+@media (prefers-color-scheme:dark){body{background:#24201d;color:#fff4e3}.card{background:#302923}.sub,time,footer{color:#e1cfc0}.card,li+li{border-color:#5b4b3b}}
+@media(max-height:175px){main{padding:5px 8px}.bar{margin-bottom:3px}.sub{margin-bottom:4px}li{padding:3px 0}}
+</style>
+<main><div class="bar"><h1 id="title">唯讀示範</h1><span class="tag">假資料</span></div>
+<p class="sub" id="sub">獨立測試，未連接正式課表</p><ul class="card" id="entries"></ul><footer>Widget 盒仔 · 無需登入</footer>
+<noscript>此示範需要啟用 JavaScript。</noscript>
+</main>
+<script>
+'use strict';
+const cards = Object.freeze({
+ today: ['今日課表','示範日期 · A Day 2', [['08:20','第 1 節 · 示例班中文'],['11:30','第 6 節 · 示例班常識'],['12:15','午膳當值 · 示例崗位']]],
+ calendar: ['校務月曆','未來活動 · 示範', [['周一','測試活動 A'],['周二','測試活動 B'],['周三','測試活動 C']]],
+ journal: ['教學日誌','只展示虛構項目 · 不讀正文', [['第 1 節','示範課堂摘要'],['第 6 節','示範備課狀態']]],
+});
+const args=new URLSearchParams(location.search);
+const modes=args.getAll('mode');
+const mode=modes.length===0?'today':modes.length===1?modes[0]:'';
+const found=Object.hasOwn(cards,mode);
+const [heading,sub,rows]=found?cards[mode]:['未有呢個預覽','可用：today、calendar、journal',[]];
+document.querySelector('#title').textContent=heading;
+document.querySelector('#sub').textContent=sub;
+const list=document.querySelector('#entries');
+list.hidden=!found;
+for(const [clock, label] of rows){
+ const li=document.createElement('li');
+ const when=document.createElement('time'); when.textContent=clock;
+ const what=document.createElement('strong'); what.textContent=label;
+ li.append(when,what);list.append(li);
+}
+document.documentElement.dataset.ready='true';
+</script>
+</html>
+
