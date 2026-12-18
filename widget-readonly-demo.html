@@ -2,46 +2,44 @@
 <html lang="zh-Hant-HK">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex, nofollow">
+<meta name="robots" content="noindex,nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>Widget 盒仔｜唯讀示範</title>
+<title>Widget 盒仔｜紫白唯讀示範</title>
 <style>
-*{box-sizing:border-box}html{color-scheme:light dark}body{margin:0;background:#f6f2e9;color:#241e19;font:14px/1.35 system-ui,sans-serif}
-main{max-width:440px;margin:auto;padding:10px 12px}.bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
-h1{font-size:clamp(16px,5vw,20px);margin:0}.tag{font-size:11px;font-weight:700;color:#544723;background:#efe2b9;border-radius:20px;padding:2px 6px;white-space:nowrap}
-.sub{margin:0 0 7px;color:#62564c;font-size:12px}.card{background:#fffcf5;border:1px solid #e3d8c8;border-radius:12px;padding:4px 8px;list-style:none;margin:0}
-li{display:grid;grid-template-columns: minmax(38px, auto) 1fr;gap:8px;padding:4px 0;align-items:baseline}li+li{border-top:1px solid #e3d8c8}
-time{font-size:12px;font-variant-numeric:tabular-nums;color:#62564c;white-space:nowrap}strong{font-weight:650;overflow-wrap:anywhere} footer{margin-top:5px;color:#62564c;font-size:11px}
-@media (prefers-color-scheme:dark){body{background:#24201d;color:#fff4e3}.card{background:#302923}.sub,time,footer{color:#e1cfc0}.card,li+li{border-color:#5b4b3b}}
-@media(max-height:175px){main{padding:5px 8px}.bar{margin-bottom:3px}.sub{margin-bottom:4px}li{padding:3px 0}}
+*{box-sizing:border-box}html{background:#ece5f6}body{margin:0;color:#3b2b4c;font:14px/1.26 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:8px}.card{background:#ffffff;border:1px solid #cdbde2;border-radius:13px;padding:10px}
+header{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;padding-bottom:7px;border-bottom:1px solid #e5daf1}
+h1,h2,p{margin:0}h1{font-size:16px;color:#56357c}.muted{color:#655673;font-size:12px;margin-top:3px}
+.tags{display:flex;flex-direction:column;align-items:flex-end;gap:3px}.cycle,.demo{border-radius:1em;padding:3px 6px;font-size:11px;font-weight:700;white-space:nowrap}.cycle{background:#e3d3f8;color:#402363}.demo{background:#f0e8fa;color:#56357c}
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+h2,th,.dow{background:#65428e;color:white;border-radius:4px;padding:4px 6px;font-size:13px}
+ul{list-style:none;padding:0;margin:4px 0 0}.slot{background:#fff;border-left:4px solid #65428e;border-radius:4px;padding:5px;margin:3px 0;overflow-wrap:anywhere}
+.slot.duty{background:#f3e7fb;border-color:#895097}time{font-variant-numeric:tabular-nums;white-space:nowrap}
+table{width:calc(100% + 6px);margin:0 -3px;border-collapse:separate;border-spacing:3px;table-layout:fixed}
+td{text-align:center;border:1px solid #d7c8e7;padding:4px 2px;overflow-wrap:anywhere;font-size:13px}
+td:nth-child(2){font-weight:700;color:#56357c}.note{margin-top:5px;padding:5px 6px;background:#f2ebfa;border-radius:5px;font-size:12px}
+.week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px;text-align:center}.dow{padding:3px 0}
+.day{min-height:44px;border:1px solid #cdbde2;border-radius:4px;padding:3px 0;display:grid;align-content:start;gap:1px}
+.day strong{font-variant-numeric:tabular-nums}.day small{font-size:12px;overflow-wrap:anywhere}.day.now{background:#e3d3f8;border:2px solid #65428e;padding:2px 0;color:#402363}.day.now strong{font-weight:800}
+@media(max-width:300px){main{padding:5px}.card{padding:7px}h1{font-size:14px}.slot{padding:4px}.slot,td{font-size:12px}th{font-size:11px;padding:3px 1px;white-space:nowrap}td{padding:3px 1px}header{margin-bottom:5px;padding-bottom:4px}.note{padding:3px 5px}}
 </style>
-<main><div class="bar"><h1 id="title">唯讀示範</h1><span class="tag">假資料</span></div>
-<p class="sub" id="sub">獨立測試，未連接正式課表</p><ul class="card" id="entries"></ul><footer>Widget 盒仔 · 無需登入</footer>
-<noscript>此示範需要啟用 JavaScript。</noscript>
-</main>
+<main><article class="card" id="card"></article><noscript>請啟用 JavaScript 睇假資料示範。</noscript></main>
 <script>
 'use strict';
 const cards = Object.freeze({
- today: ['今日課表','示範日期 · A Day 2', [['08:20','第 1 節 · 示例班中文'],['11:30','第 6 節 · 示例班常識'],['12:15','午膳當值 · 示例崗位']]],
- calendar: ['校務月曆','未來活動 · 示範', [['周一','測試活動 A'],['周二','測試活動 B'],['周三','測試活動 C']]],
- journal: ['教學日誌','只展示虛構項目 · 不讀正文', [['第 1 節','示範課堂摘要'],['第 6 節','示範備課狀態']]],
+ today: `<header><div><h1>星期四・今日課表</h1><p class="muted">示範班・全日時間表</p></div><div class="tags"><span class="cycle">循環 A・Day 3</span><span class="demo">假資料</span></div></header>
+ <div class="split"><section><h2>上午課堂</h2><ul><li class="slot"><time>08:15</time> 中文</li><li class="slot"><time>09:05</time> 數學</li></ul></section><section><h2>下午課堂</h2><ul><li class="slot duty"><time>12:35</time> 午膳當值</li><li class="slot"><time>13:45</time> 英文</li></ul></section></div>`,
+ journal: `<header><div><h1>星期四・今日教學日誌</h1><p class="muted">12 月 17 日・示範紀錄</p></div><div class="tags"><span class="cycle">循環 A・Day 3</span><span class="demo">假資料</span></div></header>
+ <table aria-label="示範教學進度及家課"><thead><tr><th scope="col">節次</th><th scope="col">科目</th><th scope="col">教學進度</th><th scope="col">家課紀錄</th></tr></thead><tbody><tr><td>第 1 節</td><td>中文</td><td>示例閱讀</td><td>練習一</td></tr><tr><td>第 2 節</td><td>數學</td><td>示例加減</td><td>練習二</td></tr></tbody></table><p class="note">每日備忘：示範提醒</p>`,
+ calendar: `<header><div><h1>12 月校務月曆</h1><p class="muted">13–19 日・示範週</p></div><span class="demo">假資料</span></header>
+ <div class="week" aria-label="12 月 13 至 19 日示範週">${[...'日一二三四五六'].map(d=>'<b class="dow">'+d+'</b>').join('')}
+ ${['','Day 1','Day 2','示範活動','今日','Day 4',''].map((l,i)=>'<div class="day'+(i===4?' now':'')+'"'+(i===4?' aria-current="date"':'')+'><strong>'+(i+13)+'</strong><small>'+l+'</small></div>').join('')}</div>
+ <p class="note">重要事項：16 日・示範活動</p>`
 });
-const args=new URLSearchParams(location.search);
-const modes=args.getAll('mode');
+const q=new URLSearchParams(location.search);
+const modes=[...q.getAll('mode'),...q.getAll('view')];
 const mode=modes.length===0?'today':modes.length===1?modes[0]:'';
-const found=Object.hasOwn(cards,mode);
-const [heading,sub,rows]=found?cards[mode]:['未有呢個預覽','可用：today、calendar、journal',[]];
-document.querySelector('#title').textContent=heading;
-document.querySelector('#sub').textContent=sub;
-const list=document.querySelector('#entries');
-list.hidden=!found;
-for(const [clock, label] of rows){
- const li=document.createElement('li');
- const when=document.createElement('time'); when.textContent=clock;
- const what=document.createElement('strong'); what.textContent=label;
- li.append(when,what);list.append(li);
-}
+document.querySelector('#card').innerHTML=Object.hasOwn(cards,mode)?cards[mode]:'<h1>未有呢個預覽</h1><p class="muted">可用：today、journal、calendar</p>';
 document.documentElement.dataset.ready='true';
 </script>
 </html>
-
