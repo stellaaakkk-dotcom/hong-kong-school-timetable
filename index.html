@@ -842,6 +842,28 @@ function installPreview(){
  });
 }
 
+function makePixelDryRun(date, accepted){
+ const subjects=new Set(['中文','中文導修','英文','數學','常識','視藝','人文','科學','音樂','電腦','圖書','普通話','體育','班主任課','班務','班會','德育','閱讀會','早會','綜合課','中文鞏固','英文鞏固','數學鞏固','活動課']);
+ const lessons=[],duties=[];let withheld=0;
+ for(const [label,time,value] of accepted){
+  const m=/^((?:[01][0-9]|2[0-3]):[0-5][0-9])(?:$|[–-])/u.exec(time);
+  if(!m){withheld++;continue;}
+  const start=m[1], p=/^第 ([1-9]) 節$/u.exec(label);
+  if(p){
+   const parts=/^([1-6][A-F])\s*(.+)$/u.exec(value);
+   const classCode=parts?parts[1]:null;
+   const subject=(parts?parts[2]:value).trim();
+   if(!subjects.has(subject)||lessons.some(r=>r.period===+p[1])){withheld++;continue;}
+   lessons.push({period:+p[1],start,subject,classCode});continue;
+  }
+  const slot=label.startsWith('課前當值')?'課前當值':label.replace('(','（').replace(')','）');
+  // Local preview has already validated known duty labels and any room/location detail.
+  // Keep the numeric duty post if verified, never send the surrounding text.
+  const post=/^(?:崗(?:位)?\s*([1-9][0-9]?)|(?:第\s*)?([1-9][0-9]?)\s*(?:號)?崗(?:位)?)(?![0-9])/u.exec(value.normalize('NFKC').trim());
+  duties.push({start,slot,post:post?Number(post[1]??post[2]):null});
+ }
+ return {date,lessons,duties,withheld};
+}
 function installLocalWidgetPreview(bar,make){
  const button=make('button','Widget 今日預覽',bar);
  button.type='button';button.id='widget-today-open';button.style.marginInlineStart='.5rem';
@@ -852,8 +874,11 @@ function installLocalWidgetPreview(bar,make){
  make('p','只預覽呢部機嘅今日課堂同當值。唔會上傳、同步或更改課表。',dialog);
  const status=make('p','',dialog);status.setAttribute('role','status');
  const out=make('section','',dialog);out.style.cssText='background:#f4eefc;padding:0 .8rem;border-radius:.75rem;overflow-wrap:anywhere';
+ const pilot=make('details','',dialog);pilot.id='widget-pixel-dry-run';
+ make('summary','Pixel 一日唯讀預檢（本機）',pilot);
+ const pilotNote=make('p','',pilot);const pilotRows=make('ul','',pilot);
  const close=make('button','關閉',dialog);close.type='button';close.style.marginBlockStart='.75rem';
- const clear=()=>{out.replaceChildren();status.textContent='';};
+ const clear=()=>{out.replaceChildren();pilotRows.replaceChildren();pilotNote.textContent='';pilot.open=false;status.textContent='';};
  const dismissed=()=>{if(dialog.open)dialog.close();clear();};
  close.addEventListener('click',dismissed);
  dialog.addEventListener('close',clear);
@@ -879,6 +904,12 @@ function installLocalWidgetPreview(bar,make){
    status.textContent=date+'（香港日期）'+(accepted.length?'':' · 今日冇可顯示嘅課堂或當值');
    for(const [label,time,value] of accepted)make('p',label+'｜'+time+'｜'+value,out);
    if(result.held)make('p','有 '+result.held+' 條未核實，唔會放入 Widget 摘要。',out);
+   const safe=makePixelDryRun(date,accepted);
+   const omitted=safe.withheld+result.held;
+   pilotNote.textContent='只在本機核對 · '+date+' · 未配對、未發送。'+(omitted?'另有 '+omitted+' 項未能納入試用摘要，需核對。':'');
+   for(const row of safe.lessons)make('li',row.start+'　第 '+row.period+' 節　'+(row.classCode?row.classCode+' ':'')+row.subject,pilotRows);
+   for(const row of safe.duties)make('li',row.start+'　'+row.slot+(row.post?'　崗'+row.post:''),pilotRows);
+
   }catch{clear();status.textContent='未能核實今日本機課表，沒有顯示或上傳資料。';}
  });
 }
