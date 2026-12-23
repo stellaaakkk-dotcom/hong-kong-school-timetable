@@ -4,13 +4,15 @@ import {makeOwnerFlow,safeSavedView,safeManualEvents} from './owner-flow.mjs';
 export function installOwnerPanel({win=window,apis,releaseEnabled=false,transport,gate}){
  if(releaseEnabled&&(!transport||!gate)){const backend=()=>makeCompatOwnerBackend(win);transport=(...x)=>backend().transport(...x);gate=(...x)=>backend().gate(...x);}
  transport??=async()=>({state:'held'});gate??=async()=> 'held';
- const d=win.document;let flow,host,review,journal=[],visible=[],manual=[],checked=[];
+ const d=win.document;let flow,host,review,resetOwner,journal=[],visible=[],manual=[],checked=[];
  const identity=()=>{const u=win.firebase?.auth?.().currentUser;return win.__firebaseAuthResolved===true&&u?.emailVerified===true&&u?.providerData?.some(p=>p.providerId==='google.com')?u.uid:null};
  const el=(tag,txt,parent)=>{const n=d.createElement(tag);n.textContent=txt??'';parent?.append(n);return n};
  const mount=()=>{
   const slot=d.querySelector('.account-control .auth-popover #tdib-account-cloud-slot');
   if(!slot||slot.querySelector('#wb21-summary-panel'))return;
-  if(flow)flow.disable();
+  // React may unmount the popover on close. Reattach the same session-only panel.
+  // Full page navigation and authentication changes still erase the session.
+  if(host){slot.append(host);return;}
   host=el('details','',slot);host.id='wb21-summary-panel';el('summary','Widget 三卡摘要（未啟用）',host);
   const status=el('p','只在本機預覽，不會自動傳送。',host);status.setAttribute('role','status');
   const arm=el('button','開啟本機預覽',host),off=el('button','停止',host);arm.type=off.type='button';
@@ -20,7 +22,7 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
   const inputs={};for(const [key,label,type] of [['date','日期','date'],['period','節次','text'],['group','班別','text'],['subject','科目','text'],['widgetSummary','教學摘要（不含學生或私人資料）','text']]){
    const row=el('label',label+' ',fields);const x=el('input','',row);x.type=type;x.maxLength=key==='widgetSummary'?300:50;inputs[key]=x;
   }
-  const add=el('button','加入日誌摘要',fields),jlist=el('ul','',fields),preview=el('button','預覽三卡全部摘要',controls),out=el('div','',controls),commit=el('button','確認上傳已核對摘要',controls);for(const b of [add,preview,commit])b.type='button';commit.disabled=true;
+  const add=el('button','加入日誌摘要',fields),jlist=el('ul','',fields),preview=el('button','預覽三卡全部摘要',controls),hint=el('p','',controls),out=el('div','',controls),commit=el('button','確認上傳已核對摘要',controls);for(const b of [add,preview,commit])b.type='button';commit.disabled=true;hint.setAttribute('role','status');
   function renderJournal(){jlist.replaceChildren();journal.forEach((r,i)=>{const li=el('li',r.date+' '+r.period+' '+r.group+' '+r.subject+' '+r.widgetSummary,jlist),remove=el('button','移除',li);remove.type='button';remove.onclick=()=>{journal.splice(i,1);renderJournal();clearReview()}})}
   function clearReview(){review=null;out.replaceChildren();commit.disabled=true;}
   function listChoices(){
@@ -38,17 +40,21 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
    if(r.state!=='review')clearReview();
    status.textContent=({disabled:'未啟用', 'waiting-for-backup':'請照常備份，再核對摘要。','review-required':'本機已收到已完成備份的核對時間。','changed':'原資料有改動，重新備份先核對。','preview-held':'資料未齊或已過期，不會上傳。',published:'摘要已上傳。',review:'請核對全部摘要。'}[r.state]??'未上傳');
    if(r.state==='review-required')listChoices();
+   if(r.state==='changed'){checked=[];visible=[];manual=[];pick.replaceChildren();}
+   hint.textContent=status.textContent;
    if(r.state==='review'){out.replaceChildren();for(const p of r.packets){el('h4',p.scope+' '+p.key,out);const pre=el('pre',JSON.stringify(p.payload,null,2),out);pre.style.whiteSpace='pre-wrap';}commit.disabled=!releaseEnabled;}
   }});
-  arm.onclick=()=>{if(!identity()){status.textContent='請先用原課表帳戶登入。';return}journal=[];renderJournal();flow.arm();controls.hidden=false;own.textContent='只讀裝置配對代號：'+identity();};
-  off.onclick=()=>{flow.disable();controls.hidden=true;journal=[];visible=[];checked=[];own.textContent='';renderJournal();pick.replaceChildren();};
+  arm.onclick=()=>{if(!identity()){status.textContent='請先用原課表帳戶登入。';return}if(flow.status().enabled){host.open=true;return;}journal=[];renderJournal();flow.arm();controls.hidden=false;own.textContent='只讀裝置配對代號：'+identity();};
+  resetOwner=()=>{flow.disable();controls.hidden=true;journal=[];visible=[];manual=[];checked=[];own.textContent='';for(const x of Object.values(inputs))x.value='';renderJournal();pick.replaceChildren();};
+  off.onclick=resetOwner;
   add.onclick=()=>{if(!Object.values(inputs).every(x=>x.value.trim()))return;journal.push({...Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value.trim()])),includeInWidget:true});renderJournal();clearReview();};
-  preview.onclick=()=>{review=flow.preview({journal,calendarChoices:checked,visibleActivities:visible});};
+  preview.onclick=()=>{if(!identity()){resetOwner();status.textContent='登入狀態未核對，請先登入原課表帳戶。';return;}if(!flow.status().hasReceipt){hint.textContent='未收到今次備份完成記錄。請先開啟本機預覽，再撳原有「備份到雲端」，等完成訊息。';return;}review=flow.preview({journal,calendarChoices:checked,visibleActivities:visible});if(review)out.scrollIntoView?.({block:'nearest'});};
   commit.onclick=async()=>{if(!releaseEnabled||!review)return;commit.disabled=true;const r=await flow.publish(review.id);status.textContent=r.state==='published'?'已發布摘要':'摘要未上傳，請重新核對。';};
   if(!releaseEnabled)el('p','此候選版正式傳送功能保持關閉。',controls);
  };
  const observer=new win.MutationObserver(mount);observer.observe(d.documentElement,{childList:true,subtree:true});mount();
- win.__wb21Receipt=({stamp,snapshot,uid})=>{if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot);flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)});}catch{flow.changed();}};
- for(const n of ['tdib-local-plan-saved','firebase-auth-state','calendarActivityLogsChanged','pagehide'])win.addEventListener(n,()=>flow?.changed());
+ win.__wb21Receipt=({stamp,snapshot,uid})=>{if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot);if(!flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)}))flow.changed();}catch{flow.changed();}};
+ for(const n of ['tdib-local-plan-saved','calendarActivityLogsChanged'])win.addEventListener(n,()=>flow?.changed());
+ for(const n of ['firebase-auth-state','pagehide'])win.addEventListener(n,()=>resetOwner?.());
  return ()=>{observer.disconnect();flow?.disable();delete win.__wb21Receipt;};
 }
