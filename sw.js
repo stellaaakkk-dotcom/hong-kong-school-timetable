@@ -34,6 +34,16 @@ self.addEventListener("fetch", event => {
     return;
   }
 
+  // WidgetBox read-only scope assets must always revalidate; never serve a stale activation flag.
+  if (url.pathname.startsWith(new URL("widgetbox21/",ROOT).pathname)) {
+    event.respondWith(fetch(request,{cache:"no-store"}).catch(() =>
+      new Response("Widget 摘要需要連線，未更改課表或資料。",{
+        status:503,headers:{"Content-Type":"text/plain; charset=utf-8"}
+      })
+    ));
+    return;
+  }
+
   // Fixed runtime filenames: query version handles cache busting.
   const isLiveModule =
     url.pathname.endsWith("/firebase-bootstrap.js") ||
