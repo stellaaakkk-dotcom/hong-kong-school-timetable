@@ -4,8 +4,29 @@ import {makeOwnerFlow,safeSavedView,safeManualEvents} from './owner-flow.mjs';
 export function installOwnerPanel({win=window,apis,releaseEnabled=false,transport,gate}){
  if(releaseEnabled&&(!transport||!gate)){const backend=()=>makeCompatOwnerBackend(win);transport=(...x)=>backend().transport(...x);gate=(...x)=>backend().gate(...x);}
  transport??=async()=>({state:'held'});gate??=async()=> 'held';
- const d=win.document;let flow,host,review,resetOwner,journal=[],visible=[],manual=[],checked=[];
+ const d=win.document;let flow,host,review,resetOwner,receiptKey=null,receiptUid=null,receiptReason='',journal=[],visible=[],manual=[],checked=[];
  const identity=()=>{const u=win.firebase?.auth?.().currentUser;return win.__firebaseAuthResolved===true&&u?.emailVerified===true&&u?.providerData?.some(p=>p.providerId==='google.com')?u.uid:null};
+ // Compare the exact allowlisted source fields and selectable visible events in memory only.
+ // React may emit a saved event without changing the data; that alone must not invalidate a completed receipt.
+ const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+ const visibleRows=()=>{
+  const flags=JSON.parse(win.localStorage.getItem('hk-school-calendar-tag-visibility-v1')||'{}');
+  if(flags.activities===false)return [];
+  const logs=JSON.parse(win.localStorage.getItem('hk-school-calendar-activity-logs-v1')||'[]');
+  if(!Array.isArray(logs))throw Error('calendar format');
+  return logs.filter(r=>r&&!r.hidden&&!r.private&&!r.deleted&&r.visible!==false&&typeof r.date==='string'&&typeof r.title==='string').map(r=>({date:r.date,title:r.title}));
+ };
+ const sourceKey=p=>({plan:JSON.stringify(canonical(safeSavedView(p))),manual:JSON.stringify(canonical(safeManualEvents(p))),visible:JSON.stringify(canonical(visibleRows()))});
+ const mismatch=(a,b)=>!a||!b?'本機來源未能核對':a.plan!==b.plan?'課堂、當值或顯示設定有改動':a.manual!==b.manual?'自訂／匯入活動有改動':a.visible!==b.visible?'本機活動清單有改動':'';
+ const actualKey=()=>{const raw=win.localStorage.getItem('hk-school-planner-v3');if(typeof raw!=='string'||!raw)throw Error('missing local source');return sourceKey(JSON.parse(raw));};
+ const forgetReceipt=()=>{receiptKey=null;receiptUid=null;};
+ const checkReceipt=()=>{
+  if(!flow?.status().hasReceipt)return false;
+  let reason='本機來源未能核對';try{reason=receiptUid!==identity()?'登入狀態有改動':mismatch(receiptKey,actualKey());}catch{}
+  if(reason){receiptReason=reason;forgetReceipt();flow.changed();}
+  return !reason;
+ };
+ const guardedTransport=(uid,packets,valid)=>transport(uid,packets,()=>valid()&&checkReceipt());
  const el=(tag,txt,parent)=>{const n=d.createElement(tag);n.textContent=txt??'';parent?.append(n);return n};
  const mount=()=>{
   const slot=d.querySelector('.account-control .auth-popover #tdib-account-cloud-slot');
@@ -30,16 +51,15 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
    el('p','月曆：勾選容許顯示嘅自訂／匯入活動。標準校務活動沿用原設定。',pick);
    for(const r of manual){const l=el('label','',pick);const c=el('input','',l);c.type='checkbox';el('span',r.start+' '+r.title,l);el('br','',pick);c.onchange=()=>{checked=manual.filter((_,i)=>pick.querySelectorAll('input')[i]?.checked).map(x=>x.choice);clearReview();};}
    // Existing local UI cache, not a cloud read. Never default-select; hide if original UI hides activities.
-   try{const flags=JSON.parse(win.localStorage.getItem('hk-school-calendar-tag-visibility-v1')||'{}');if(flags.activities!==false){
-    const logs=JSON.parse(win.localStorage.getItem('hk-school-calendar-activity-logs-v1')||'[]');
-    const rows=Array.isArray(logs)?logs.filter(r=>r&&!r.hidden&&!r.private&&!r.deleted&&r.visible!==false&&typeof r.date==='string'&&typeof r.title==='string'):[];
-    for(const r of rows){const l=el('label','',pick),c=el('input','',l);c.type='checkbox';el('span',r.date+' '+r.title,l);el('br','',pick);const q={start:r.date,end:r.date,title:r.title,includeInWidget:true};c.onchange=()=>{if(c.checked)visible.push(q);else visible=visible.filter(x=>x!==q);clearReview();}}
-   }}catch{}
+   try{for(const r of visibleRows()){const l=el('label','',pick),c=el('input','',l);c.type='checkbox';el('span',r.date+' '+r.title,l);el('br','',pick);const q={start:r.date,end:r.date,title:r.title,includeInWidget:true};c.onchange=()=>{if(c.checked)visible.push(q);else visible=visible.filter(x=>x!==q);clearReview();}}
+   }catch{}
   }
-  flow=makeOwnerFlow({prepare:createPlannerBridge(apis),identity,releaseEnabled,transport,gate,paint:r=>{
+  flow=makeOwnerFlow({prepare:createPlannerBridge(apis),identity,releaseEnabled,transport:guardedTransport,gate,paint:r=>{
    if(r.state!=='review')clearReview();
-   status.textContent=({disabled:'未啟用', 'waiting-for-backup':'請照常備份，再核對摘要。','review-required':'本機已收到已完成備份的核對時間。','changed':'原資料有改動，重新備份先核對。','preview-held':'資料未齊或已過期，不會上傳。',published:'摘要已上傳。',review:'請核對全部摘要。'}[r.state]??'未上傳');
+   status.textContent=({disabled:'未啟用', 'waiting-for-backup':'請照常備份，再核對摘要。','review-required':'本機已收到已完成備份的核對時間。','changed':(receiptReason||'備份記錄未能核對')+'，重新備份先核對。','preview-held':'資料未齊或已過期，不會上傳。',published:'摘要已上傳。',review:'請核對全部摘要。'}[r.state]??'未上傳');
    if(r.state==='review-required')listChoices();
+   if(['disabled','changed','published','waiting-for-backup'].includes(r.state))forgetReceipt();
+   if(['disabled','published','waiting-for-backup','review-required'].includes(r.state))receiptReason='';
    if(r.state==='changed'){checked=[];visible=[];manual=[];pick.replaceChildren();}
    hint.textContent=status.textContent;
    if(r.state==='review'){out.replaceChildren();for(const p of r.packets){el('h4',p.scope+' '+p.key,out);const pre=el('pre',JSON.stringify(p.payload,null,2),out);pre.style.whiteSpace='pre-wrap';}commit.disabled=!releaseEnabled;}
@@ -48,13 +68,13 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
   resetOwner=()=>{flow.disable();controls.hidden=true;journal=[];visible=[];manual=[];checked=[];own.textContent='';for(const x of Object.values(inputs))x.value='';renderJournal();pick.replaceChildren();};
   off.onclick=resetOwner;
   add.onclick=()=>{if(!Object.values(inputs).every(x=>x.value.trim()))return;journal.push({...Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value.trim()])),includeInWidget:true});renderJournal();clearReview();};
-  preview.onclick=()=>{if(!identity()){resetOwner();status.textContent='登入狀態未核對，請先登入原課表帳戶。';return;}if(!flow.status().hasReceipt){hint.textContent='未收到今次備份完成記錄。請先開啟本機預覽，再撳原有「備份到雲端」，等完成訊息。';return;}review=flow.preview({journal,calendarChoices:checked,visibleActivities:visible});if(review)out.scrollIntoView?.({block:'nearest'});};
-  commit.onclick=async()=>{if(!releaseEnabled||!review)return;commit.disabled=true;const r=await flow.publish(review.id);status.textContent=r.state==='published'?'已發布摘要':'摘要未上傳，請重新核對。';};
+  preview.onclick=()=>{if(!identity()){resetOwner();status.textContent='登入狀態未核對，請先登入原課表帳戶。';return;}if(!flow.status().hasReceipt){hint.textContent=(receiptReason?receiptReason+'。':'')+'未收到今次有效備份完成記錄。請先開啟本機預覽，再撳原有「備份到雲端」，等完成訊息。';return;}if(!checkReceipt())return;review=flow.preview({journal,calendarChoices:checked,visibleActivities:visible});if(review)out.scrollIntoView?.({block:'nearest'});};
+  commit.onclick=async()=>{if(!releaseEnabled||!review||!checkReceipt())return;commit.disabled=true;const r=await flow.publish(review.id);status.textContent=r.state==='published'?'已發布摘要':'摘要未上傳，請重新核對。';};
   if(!releaseEnabled)el('p','此候選版正式傳送功能保持關閉。',controls);
  };
  const observer=new win.MutationObserver(mount);observer.observe(d.documentElement,{childList:true,subtree:true});mount();
- win.__wb21Receipt=({stamp,snapshot,uid})=>{if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot);if(!flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)}))flow.changed();}catch{flow.changed();}};
- for(const n of ['tdib-local-plan-saved','calendarActivityLogsChanged'])win.addEventListener(n,()=>flow?.changed());
+ win.__wb21Receipt=({stamp,snapshot,uid})=>{if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot),key=sourceKey(p);receiptReason=mismatch(key,actualKey());if(receiptReason||!flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)})){receiptReason||='備份記錄未能核對';flow.changed();return;}receiptKey=key;receiptUid=uid;}catch{receiptReason='本機來源未能核對';flow.changed();}};
+ for(const n of ['tdib-local-plan-saved','calendarActivityLogsChanged'])win.addEventListener(n,()=>checkReceipt());
  for(const n of ['firebase-auth-state','pagehide'])win.addEventListener(n,()=>resetOwner?.());
  return ()=>{observer.disconnect();flow?.disable();delete win.__wb21Receipt;};
 }
