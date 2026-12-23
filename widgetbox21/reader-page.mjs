@@ -1,7 +1,7 @@
 import {mountReader} from './reader-panel.mjs';
 // Closed by default. The candidate can be uploaded without connecting any actual data.
 // When separately approved, change this build-time constant and provision the pinned grant.
-const RELEASE_ENABLED=false;
+const RELEASE_ENABLED=true;
 const scope=new URL(location.href).searchParams.get('view')??'today';
 const names={today:'今日課表',journal:'教學日誌',calendar:'月曆'};
 document.querySelector('#heading').textContent=names[scope]??'未支援項目';
