@@ -19,7 +19,9 @@ export function createPlannerBridge({sanitized,directPreview,report,eventsForDat
    // Explicitly do NOT pass lessonNotes, pupil data, calendar notes or the full owner state.
    const {config}=sanitized({payload:JSON.stringify(fields),updatedAt:new Date(confirmedAt).toISOString()},[date]);
    const day=report(directPreview(config,[date],false),[],[date],1).byDay[0];
-   input.today={date,cycle:day.badge,rows:day.items.filter(([label])=>allowedRow(label)).map(([label,time,display])=>({label,time,display,includeInWidget:true}))};
+   // A non-cycle day has no recurring timetable or weekly duty slots (special calendar activities remain separate).
+   const nonCycle=/(?:^|[・•])\s*(?:非循環日|非上課日|無循環日)(?=\s*(?:[・•]|$))/u.test(day.badge);
+   input.today={date,cycle:day.badge,rows:nonCycle?[]:day.items.filter(([label])=>allowedRow(label)).map(([label,time,display])=>({label,time,display,includeInWidget:true}))};
    // Journal selection is an independent reviewed summary. It does not import free-form diary fields.
    input.journal={date,entries:reviewedJournal.filter(e=>e.date===date&&available(e)).map(e=>({includeInWidget:e.includeInWidget===true,period:e.period,group:e.group,subject:e.subject,widgetSummary:e.widgetSummary}))};
    // Standard visible school calendar is reused; mixed custom/imported/activity records are explicit
