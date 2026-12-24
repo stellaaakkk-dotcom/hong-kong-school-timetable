@@ -11,6 +11,7 @@ const txt=(s,n)=>typeof s==='string'&&s.trim()&&s.length<=n&&!/[<>@\p{Cc}]/u.tes
 const date=d=>typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&finite(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
 const visible=r=>r&&r.hidden!==true&&r.private!==true&&r.deleted!==true&&r.visible!==false;
 const own=(o,k)=>Object.hasOwn(o,k);
+const journalKey=r=>JSON.stringify([r.date,r.period,r.group,r.subject,r.widgetSummary]);
 const distinct=a=>[...new Map(a.map(r=>[JSON.stringify(r),r])).values()];
 function journal(rows){
  if(!Array.isArray(rows)||rows.length>280)return null;
@@ -18,7 +19,7 @@ function journal(rows){
  for(const r of rows){
   if(!visible(r)||r.includeInWidget!==true)continue;
   if(!date(r.date)||!txt(r.period,30)||!txt(r.group,40)||!txt(r.subject,50)||!txt(r.widgetSummary,300))return null;
-  out.push({date:r.date,period:r.period,group:r.group,subject:r.subject,widgetSummary:r.widgetSummary,includeInWidget:true});
+  out.push({date:r.date,period:r.period,group:r.group,subject:r.subject,widgetSummary:r.widgetSummary,includeInWidget:true,...(r.localDraft===true?{localDraft:true}:{})});
  }
  return distinct(out);
 }
@@ -115,7 +116,13 @@ export function makeBoundedAuto({identity,readerUid,readGrant,store,prepare,gate
     grant=normalizeGrant(await readGrant(p.uid,p.readerUid),clock);
     if(pin!==epoch||policy!==p||!validLocal()||receipt.matches()!==true)return {state:'held'};
     if(!grantForPolicy()){disable();return {state:'held'};}
-    activeReceipt={stamp:receipt.stamp,uid:receipt.uid,matches:receipt.matches};
+    const actualDraft=receipt.journalDraft?.ok===true&&Array.isArray(receipt.journalDraft.rows)?receipt.journalDraft.rows:[];
+    const currentKeys=new Set(actualDraft.map(journalKey));
+    const localStable=typeof receipt.journalDraftMatches==='function'&&receipt.journalDraftMatches()===true;
+    const reviewedNow=p.journal.filter(r=>!r.localDraft||localStable&&currentKeys.has(journalKey(r)));
+    const sendsLocal=reviewedNow.some(r=>r.localDraft);
+    const stillCurrent=()=>receipt.matches()===true&&(!sendsLocal||receipt.journalDraftMatches()===true);
+    activeReceipt={stamp:receipt.stamp,uid:receipt.uid,matches:stillCurrent};
     // Current visible activities must still exist. Journal entries are previously manually reviewed
     // summary rows, not generated from the actual diary. Deletions/changes require separate review.
     const manual=events(receipt.calendarOptions,false);
@@ -123,9 +130,9 @@ export function makeBoundedAuto({identity,readerUid,readGrant,store,prepare,gate
     if(!manual||!v)return {state:'held'};
     if(!auto){auto=makeRunner();if(!auto.authorize({uid:p.uid,approvedJournal:p.journal,approvedEvents:p.manual,approvedVisible:p.visible,until:p.until}))return {state:'held'};}
     const r=await auto.onBackup({stamp:receipt.stamp,uid:p.uid,view:safeSavedView(receipt.view),
-       calendarOptions:manual,journal:p.journal,visibleActivities:v});
+       calendarOptions:manual,journal:reviewedNow,visibleActivities:v});
     if(pin!==epoch||!validLocal()||receipt.matches()!==true)return {state:'held'};
-    onResult(r);return r;
+    const result=r.state==='published'?{...r,pending:r.pending+p.journal.length-reviewedNow.length}:r;onResult(result);return result;
    }catch{return {state:'held'};}finally{inFlight=false;activeReceipt=null;}
  }
  return {authorize,restore,disable,onVerifiedSave,status:()=>({enabled:!!validLocal(),until:policy?.until??null})};
