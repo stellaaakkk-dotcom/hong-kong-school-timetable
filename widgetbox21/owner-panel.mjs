@@ -1,10 +1,13 @@
 import {makeCompatOwnerBackend} from './firestore-transport.mjs';
 import {createPlannerBridge} from './planner-bridge.mjs';
 import {makeOwnerFlow,safeSavedView,safeManualEvents} from './owner-flow.mjs';
-export function installOwnerPanel({win=window,apis,releaseEnabled=false,transport,gate}){
+import {makeBoundedAuto,MAX_POLICY_MS} from './bounded-auto.mjs';
+import {makeCompatAutoBackend} from './auto-owner-transport.mjs';
+import {makeOwnerAutoBridge} from './owner-auto-bridge.mjs';
+export function installOwnerPanel({win=window,apis,releaseEnabled=false,transport,gate,autoReleaseEnabled=false,autoReaderUid='',autoBackend=null}){
  if(releaseEnabled&&(!transport||!gate)){const backend=()=>makeCompatOwnerBackend(win);transport=(...x)=>backend().transport(...x);gate=(...x)=>backend().gate(...x);}
  transport??=async()=>({state:'held'});gate??=async()=> 'held';
- const d=win.document;let flow,host,review,resetOwner,receiptKey=null,receiptUid=null,receiptReason='',journal=[],visible=[],manual=[],checked=[];
+ const d=win.document;let flow,host,review,resetOwner,autoBridge=null,autoStatus=null,autoArm=null,receiptKey=null,receiptUid=null,receiptReason='',journal=[],visible=[],manual=[],checked=[];
  const identity=()=>{const u=win.firebase?.auth?.().currentUser;return win.__firebaseAuthResolved===true&&u?.emailVerified===true&&u?.providerData?.some(p=>p.providerId==='google.com')?u.uid:null};
  // Compare the exact allowlisted source fields and selectable visible events in memory only.
  // React may emit a saved event without changing the data; that alone must not invalidate a completed receipt.
@@ -19,6 +22,34 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
  const sourceKey=p=>({plan:JSON.stringify(canonical(safeSavedView(p))),manual:JSON.stringify(canonical(safeManualEvents(p))),visible:JSON.stringify(canonical(visibleRows()))});
  const mismatch=(a,b)=>!a||!b?'本機來源未能核對':a.plan!==b.plan?'課堂、當值或顯示設定有改動':a.manual!==b.manual?'自訂／匯入活動有改動':a.visible!==b.visible?'本機活動清單有改動':'';
  const actualKey=()=>{const raw=win.localStorage.getItem('hk-school-planner-v3');if(typeof raw!=='string'||!raw)throw Error('missing local source');return sourceKey(JSON.parse(raw));};
+ // Auto mode independently gated. The reader code is owner-bound device-local config;
+ // no real UID embedded in public HTML/JS. Passing autoReaderUid is for isolated fixtures.
+ const autoFeature=releaseEnabled&&autoReleaseEnabled, readerCodeKey='wb21-auto-reader-code-v1';
+ const readerCodeOk=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(x);
+ const savedReader=()=>{try{const x=JSON.parse(win.localStorage.getItem(readerCodeKey)||'null');return x?.owner===identity()&&readerCodeOk(x.reader)?x.reader:null;}catch{return null;}};
+ let configuredReader=null,configuredOwner=null;
+ function setupReader(readerUid,{save=false}={}){
+  if(!autoFeature||!identity()||!readerCodeOk(readerUid)||readerUid===identity())return false;
+  if(configuredReader===readerUid&&configuredOwner===identity()&&autoBridge)return true;
+  if(autoBridge)autoBridge.disable();
+  if(save)try{win.localStorage.setItem(readerCodeKey,JSON.stringify({owner:identity(),reader:readerUid}));}catch{return false;}
+  configuredReader=readerUid;configuredOwner=identity();
+  const key='wb21-auto-reviewed-v1';
+  const backend=autoBackend??makeCompatAutoBackend(win,{readerUid});
+  const store={load:()=>JSON.parse(win.localStorage.getItem(key)||'null'),save:p=>{win.localStorage.setItem(key,JSON.stringify(p));return true;},clear:()=>{win.localStorage.removeItem(key);return win.localStorage.getItem(key)===null;}};
+  const auto=makeBoundedAuto({identity,readerUid,readGrant:backend.readGrant,store,prepare:createPlannerBridge(apis),gate,transport:backend.transport,enabled:true,onResult:r=>{
+   if(autoStatus)autoStatus.textContent=r.state==='armed'?'已設定；有效至 '+new Date(r.until).toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong'}):r.state==='published'?'已更新核對過嘅摘要；待核對新增／改動活動：'+r.pending:r.state==='disabled'?'已停止自動更新。已發布摘要按原授權到期。':r.state==='stop-not-confirmed'?'已暫停，但未能確認移除本機設定；請撤銷唯讀授權。':'摘要未有自動上傳。';
+  }});
+  autoBridge=makeOwnerAutoBridge({auto,identity,sourceKey,actualKey,mismatch});
+  if(autoBridge.restore()&&autoStatus)autoStatus.textContent='已儲存設定；下次備份先核對雲端授權。';
+  return true;
+ }
+ function restoreReader(){
+  if(!autoFeature||!identity())return;
+  const reader=readerCodeOk(autoReaderUid)?autoReaderUid:savedReader();
+  if(reader)setupReader(reader);
+ }
+ restoreReader();
  const forgetReceipt=()=>{receiptKey=null;receiptUid=null;};
  const checkReceipt=()=>{
   if(!flow?.status().hasReceipt)return false;
@@ -44,14 +75,34 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
    const row=el('label',label+' ',fields);const x=el('input','',row);x.type=type;x.maxLength=key==='widgetSummary'?300:50;inputs[key]=x;
   }
   const add=el('button','加入日誌摘要',fields),jlist=el('ul','',fields),preview=el('button','預覽三卡全部摘要',controls),hint=el('p','',controls),out=el('div','',controls),commit=el('button','確認上傳已核對摘要',controls);for(const b of [add,preview,commit])b.type='button';commit.disabled=true;hint.setAttribute('role','status');
-  function renderJournal(){jlist.replaceChildren();journal.forEach((r,i)=>{const li=el('li',r.date+' '+r.period+' '+r.group+' '+r.subject+' '+r.widgetSummary,jlist),remove=el('button','移除',li);remove.type='button';remove.onclick=()=>{journal.splice(i,1);renderJournal();clearReview()}})}
+  function userReviewChanged(){
+   // Explicitly changing reviewed rows/choices invalidates the old auto policy: no silent re-use.
+   autoBridge?.invalidateProof();if(autoBridge?.status().enabled)autoBridge.disable();if(autoArm)autoArm.disabled=true;
+  }
+  if(autoFeature){
+   const autoPanel=el('section','',host);
+   el('p','自動更新只限已核對嘅最小摘要，每次原有雲端備份成功後先更新。未確認嘅新活動唔會傳送；日誌只保留手動核對摘要，不讀完整日誌。期限由現有授權限制，最長 30 日。',autoPanel);
+   autoStatus=el('p','尚未設定自動更新。',autoPanel);autoStatus.setAttribute('role','status');
+   if(autoBridge?.restore())autoStatus.textContent='已儲存設定；下次備份先核對雲端授權。';
+   if(!readerCodeOk(autoReaderUid)){
+    const label=el('label','私人唯讀配對代號（只存在呢部機） ',autoPanel),code=el('input','',label);
+    code.type='text';code.autocomplete='off';code.maxLength=128;
+    const configure=el('button','設定唯讀配對代號',autoPanel);configure.type='button';
+    configure.onclick=()=>{const ok=setupReader(code.value.trim(),{save:true});code.value='';autoArm.disabled=true;autoStatus.textContent=ok?'配對代號已儲存；照常核對及確認摘要後先啟用自動更新。':'未能設定配對代號。';};
+   }
+   autoArm=el('button','啟用已核對摘要自動更新',autoPanel);autoArm.type='button';autoArm.disabled=true;
+   const stop=el('button','停止自動更新',autoPanel);stop.type='button';
+   autoArm.onclick=async()=>{autoArm.disabled=true;const ok=await autoBridge?.authorize(Date.now()+MAX_POLICY_MS);if(ok)resetOwner();else autoStatus.textContent='未能核對原授權或已確認摘要，未啟用。';};
+   stop.onclick=()=>{autoBridge?.disable();autoArm.disabled=true;};
+  }
+  function renderJournal(){jlist.replaceChildren();journal.forEach((r,i)=>{const li=el('li',r.date+' '+r.period+' '+r.group+' '+r.subject+' '+r.widgetSummary,jlist),remove=el('button','移除',li);remove.type='button';remove.onclick=()=>{journal.splice(i,1);userReviewChanged();renderJournal();clearReview()}})}
   function clearReview(){review=null;out.replaceChildren();commit.disabled=true;}
   function listChoices(){
    pick.replaceChildren();manual=flow.choices();checked=[];visible=[];
    el('p','月曆：勾選容許顯示嘅自訂／匯入活動。標準校務活動沿用原設定。',pick);
-   for(const r of manual){const l=el('label','',pick);const c=el('input','',l);c.type='checkbox';el('span',r.start+' '+r.title,l);el('br','',pick);c.onchange=()=>{checked=manual.filter((_,i)=>pick.querySelectorAll('input')[i]?.checked).map(x=>x.choice);clearReview();};}
+   for(const r of manual){const l=el('label','',pick);const c=el('input','',l);c.type='checkbox';el('span',r.start+' '+r.title,l);el('br','',pick);c.onchange=()=>{checked=manual.filter((_,i)=>pick.querySelectorAll('input')[i]?.checked).map(x=>x.choice);userReviewChanged();clearReview();};}
    // Existing local UI cache, not a cloud read. Never default-select; hide if original UI hides activities.
-   try{for(const r of visibleRows()){const l=el('label','',pick),c=el('input','',l);c.type='checkbox';el('span',r.date+' '+r.title,l);el('br','',pick);const q={start:r.date,end:r.date,title:r.title,includeInWidget:true};c.onchange=()=>{if(c.checked)visible.push(q);else visible=visible.filter(x=>x!==q);clearReview();}}
+   try{for(const r of visibleRows()){const l=el('label','',pick),c=el('input','',l);c.type='checkbox';el('span',r.date+' '+r.title,l);el('br','',pick);const q={start:r.date,end:r.date,title:r.title,includeInWidget:true};c.onchange=()=>{if(c.checked)visible.push(q);else visible=visible.filter(x=>x!==q);userReviewChanged();clearReview();}}
    }catch{}
   }
   flow=makeOwnerFlow({prepare:createPlannerBridge(apis),identity,releaseEnabled,transport:guardedTransport,gate,paint:r=>{
@@ -64,17 +115,30 @@ export function installOwnerPanel({win=window,apis,releaseEnabled=false,transpor
    hint.textContent=status.textContent;
    if(r.state==='review'){out.replaceChildren();for(const p of r.packets){el('h4',p.scope+' '+p.key,out);const pre=el('pre',JSON.stringify(p.payload,null,2),out);pre.style.whiteSpace='pre-wrap';}commit.disabled=!releaseEnabled;}
   }});
-  arm.onclick=()=>{if(!identity()){status.textContent='請先用原課表帳戶登入。';return}if(flow.status().enabled){host.open=true;return;}journal=[];renderJournal();flow.arm();controls.hidden=false;own.textContent='只讀裝置配對代號：'+identity();};
+  arm.onclick=()=>{if(!identity()){status.textContent='請先用原課表帳戶登入。';return}if(flow.status().enabled){host.open=true;return;}if(autoBridge?.status().enabled)autoBridge.disable();journal=[];renderJournal();flow.arm();controls.hidden=false;own.textContent='只讀裝置配對代號：'+identity();};
   resetOwner=()=>{flow.disable();controls.hidden=true;journal=[];visible=[];manual=[];checked=[];own.textContent='';for(const x of Object.values(inputs))x.value='';renderJournal();pick.replaceChildren();};
-  off.onclick=resetOwner;
-  add.onclick=()=>{if(!Object.values(inputs).every(x=>x.value.trim()))return;journal.push({...Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value.trim()])),includeInWidget:true});renderJournal();clearReview();};
+  off.onclick=()=>{resetOwner();autoBridge?.disable();if(autoArm)autoArm.disabled=true;};
+  add.onclick=()=>{if(!Object.values(inputs).every(x=>x.value.trim()))return;journal.push({...Object.fromEntries(Object.entries(inputs).map(([k,x])=>[k,x.value.trim()])),includeInWidget:true});userReviewChanged();renderJournal();clearReview();};
   preview.onclick=()=>{if(!identity()){resetOwner();status.textContent='登入狀態未核對，請先登入原課表帳戶。';return;}if(!flow.status().hasReceipt){hint.textContent=(receiptReason?receiptReason+'。':'')+'未收到今次有效備份完成記錄。請先開啟本機預覽，再撳原有「備份到雲端」，等完成訊息。';return;}if(!checkReceipt())return;review=flow.preview({journal,calendarChoices:checked,visibleActivities:visible});if(review)out.scrollIntoView?.({block:'nearest'});};
-  commit.onclick=async()=>{if(!releaseEnabled||!review||!checkReceipt())return;commit.disabled=true;const r=await flow.publish(review.id);status.textContent=r.state==='published'?'已發布摘要':'摘要未上傳，請重新核對。';};
+  commit.onclick=async()=>{if(!releaseEnabled||!review||!checkReceipt())return;commit.disabled=true;
+   const proof=autoBridge?.manualProof({stamp:review.packets[0]?.sourceVersion,uid:receiptUid,journal,
+    manual:manual.filter(e=>checked.includes(e.choice)).map(e=>({...e,includeInWidget:true})),visible});
+   const r=await flow.publish(review.id);status.textContent=r.state==='published'?'已發布摘要':'摘要未上傳，請重新核對。';
+   if(autoBridge&&r.state==='published'&&proof?.matches()){autoBridge.setPublishedProof(proof);autoArm.disabled=false;}
+  };
   if(!releaseEnabled)el('p','此候選版正式傳送功能保持關閉。',controls);
  };
  const observer=new win.MutationObserver(mount);observer.observe(d.documentElement,{childList:true,subtree:true});mount();
- win.__wb21Receipt=({stamp,snapshot,uid})=>{if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot),key=sourceKey(p);receiptReason=mismatch(key,actualKey());if(receiptReason||!flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)})){receiptReason||='備份記錄未能核對';flow.changed();return;}receiptKey=key;receiptUid=uid;}catch{receiptReason='本機來源未能核對';flow.changed();}};
+ win.__wb21Receipt=({stamp,snapshot,uid})=>{
+  // The actual existing verified backup callback. No new full backup or cloud source reads.
+  if(autoBridge){
+   const autoReceipt=autoBridge.receipt({stamp,snapshot,uid});
+   if(autoArm)autoArm.disabled=true;
+   if(autoReceipt){try{void autoBridge.enqueue(autoReceipt,visibleRows().map(r=>({start:r.date,end:r.date,title:r.title,includeInWidget:true})));}catch{}}
+  }
+  if(!flow?.status().enabled)return;try{const p=JSON.parse(snapshot),key=sourceKey(p);receiptReason=mismatch(key,actualKey());if(receiptReason||!flow.acceptBackup({stamp,uid,view:safeSavedView(p),calendarOptions:safeManualEvents(p)})){receiptReason||='備份記錄未能核對';flow.changed();return;}receiptKey=key;receiptUid=uid;}catch{receiptReason='本機來源未能核對';flow.changed();}};
  for(const n of ['tdib-local-plan-saved','calendarActivityLogsChanged'])win.addEventListener(n,()=>checkReceipt());
- for(const n of ['firebase-auth-state','pagehide'])win.addEventListener(n,()=>resetOwner?.());
+ win.addEventListener('firebase-auth-state',()=>{resetOwner?.();if(win.__firebaseAuthResolved===true&&!identity()){autoBridge?.disable();autoBridge=null;configuredReader=null;configuredOwner=null;try{win.localStorage.removeItem(readerCodeKey);}catch{}}else if(identity()){if(configuredOwner&&configuredOwner!==identity()){autoBridge?.disable();autoBridge=null;configuredReader=null;configuredOwner=null;try{win.localStorage.removeItem(readerCodeKey);}catch{}}restoreReader();autoBridge?.restore();}});
+ win.addEventListener('pagehide',()=>resetOwner?.());
  return ()=>{observer.disconnect();flow?.disable();delete win.__wb21Receipt;};
 }
