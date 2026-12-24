@@ -973,7 +973,7 @@ function installLocalWidgetPreview(bar,make){
 }
 installPreview();
 
-import('./widgetbox21/owner-panel.mjs').then(m=>m.installOwnerPanel({apis:{sanitized,directPreview,report,eventsForDate:W5},releaseEnabled:true})).catch(()=>{});
+import('./widgetbox21/owner-panel.mjs').then(m=>m.installOwnerPanel({apis:{sanitized,directPreview,report,eventsForDate:W5},releaseEnabled:true,autoReleaseEnabled:true})).catch(()=>{});
 })();
 </script>
 <script id="tdib-rolling-release">(()=>{
