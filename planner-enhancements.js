@@ -2381,7 +2381,7 @@
   function refreshCategoryList(){const dl=document.getElementById('pe-category-list');if(!dl)return;const cats=[...new Set(state.activities.map(x=>(x.category||'').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-HK'));dl.innerHTML=cats.map(c=>`<option value="${esc(c)}"></option>`).join('')}
   function inferCalendarDate(){const input=[...document.querySelectorAll('input[type="month"]')].find(isVisible);return input?.value?`${input.value}-01`:hkToday()}
   function openActivityModal(date=''){const m=ensureActivityModal();refreshCategoryList();document.getElementById('pe-act-date').value=date||inferCalendarDate();document.getElementById('pe-act-category').value='';document.getElementById('pe-act-title').value='';document.getElementById('pe-act-note').value='';m.classList.add('open')}
-  function closeModal(m){m?.classList.remove('open')}
+  function closeModal(m){if(document.documentElement.classList.contains('hiyori-shell')){const d=m?.querySelector('.pe-dialog');if(d)d.scrollTop=0;}m?.classList.remove('open')}
 
   const quickActivityDates=new Set();
   function renderQuickActivityDates(){
@@ -4696,6 +4696,7 @@
 
     m.classList.add('open');
     renderWorkflow();
+    if(document.documentElement.classList.contains('hiyori-shell'))m.querySelector('.pe-dialog').scrollTop=0;
   }
 
   function ensureHomeworkHistoryModal(){
@@ -5008,6 +5009,16 @@
   let lastThemeSyncSignature='';
 
   function currentMainTheme(){
+    // New Hiyori shell is a visual preference only. Keep the existing fallback for all old installations and print routes.
+    const html=document.documentElement;
+    if(html.classList.contains('hiyori-shell')){
+      const style=getComputedStyle(html),get=k=>style.getPropertyValue(k).trim();
+      const names={purple:'紫白',green:'綠白',blue:'藍白',cream:'奶油',star:'星空'};
+      const name=names[html.dataset.hiyoriTheme];
+      const accent=get('--h-primary'),text=get('--h-ink'),soft=get('--h-hero'),soft2=get('--h-surface'),line=get('--h-line'),bg=get('--h-paper');
+      const muted=get('--h-muted');
+      if(name&&[accent,text,soft,soft2,line,bg,muted].every(v=>/^#[0-9a-f]{6}$/i.test(v)))return {name,accent,secondary:accent,soft,soft2,text,line,bg,muted,hiyori:true,mode:html.dataset.hiyoriTheme};
+    }
     const main=document.querySelector('main');
     const rawAccent=String(main?.style?.getPropertyValue('--accent')||'').trim();
     const rawSoft=String(main?.style?.getPropertyValue('--soft')||'').trim();
@@ -5080,6 +5091,7 @@
     [0,40,120,260].forEach(ms=>setTimeout(()=>applySharedTheme(ms===260),ms));
   }
 
+  window.addEventListener('hiyori-theme-change',()=>applySharedTheme());
   document.addEventListener('click',e=>{
     if(e.target?.closest?.('.palette-row button'))scheduleThemeSync();
   },true);
@@ -5099,13 +5111,19 @@
     m.className='pe-seat-score-modal';
     m.innerHTML=`<div class="pe-seat-score-shell">
       <div class="pe-seat-score-head">
-        <div><b>🪑 座位／積分</b><small id="pe-seat-score-status">共用班級及學生資料</small></div>
+        <div><b>🪑 座位／積分</b><small id="pe-seat-score-status" role="status">連接原座位系統中…</small><button type="button" id="pe-seat-score-retry" hidden>重新連接</button></div>
         <button type="button" id="pe-seat-score-close">✕</button>
       </div>
-      <iframe id="pe-seat-score-frame" title="座位及積分系統" src="seat-score-integrated.html?v=2870"></iframe>
+      <iframe id="pe-seat-score-frame" title="座位及積分系統" src="seat-score-integrated.html?v=2870-hiyori62"></iframe>
     </div>`;
     document.body.appendChild(m);
     m.querySelector('#pe-seat-score-close').addEventListener('click',()=>closeSeatScore());
+    const frame=m.querySelector('#pe-seat-score-frame'),retry=m.querySelector('#pe-seat-score-retry');
+    const start=()=>{clearTimeout(m._seatReadyTimer);m.dataset.ready='pending';retry.hidden=true;m.querySelector('#pe-seat-score-status').textContent='連接原座位系統中…';m._seatReadyTimer=setTimeout(()=>{if(m.dataset.ready!=='yes'){m.querySelector('#pe-seat-score-status').textContent='未能核對接駁，請重新連接';retry.hidden=false;}},8000);};
+    m._seatStart=start;
+    retry.addEventListener('click',()=>{start();frame.src=frame.getAttribute('src');});
+    start();
+    m.querySelector('#pe-seat-score-frame').addEventListener('load',()=>{if(document.documentElement.classList.contains('hiyori-shell'))postThemeToSeat(applySharedTheme(true));});
     return m;
   }
 
@@ -5182,7 +5200,7 @@
       .pe-seat-score-head{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:#fff;border-bottom:1px solid #dde4ec;box-shadow:0 2px 8px #0000000d}
       .pe-seat-score-head>div{min-width:0;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
       .pe-seat-score-head b{font-size:15px}
-      .pe-seat-score-head small{font-size:10px;opacity:.68}
+      .pe-seat-score-head small{font-size:10px;opacity:.85} #pe-seat-score-retry{padding:5px 8px;border-radius:8px;cursor:pointer} #pe-seat-score-retry[hidden]{display:none!important}
       #pe-seat-score-close{border:1px solid #d9e0e8;background:#fff;border-radius:10px;width:36px;height:36px;font-size:18px;cursor:pointer}
       #pe-seat-score-frame{width:100%;height:100%;border:0;background:#fff}
       .pe-student-row{display:flex!important;align-items:center;justify-content:space-between;gap:8px}
@@ -5221,7 +5239,7 @@
       .pe-core-student-profile-btn{justify-content:flex-start!important;text-align:left!important;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
       @media(max-width:600px){.pe-class-core-profile-list{grid-template-columns:1fr 1fr}}
 
-      @media(max-width:700px){.pe-seat-score-head{padding:6px 8px}.pe-seat-score-head small{display:none}}
+      @media(max-width:700px){.pe-seat-score-head{padding:6px 8px}.pe-seat-score-head small{display:none}.pe-seat-score-head #pe-seat-score-status{display:inline!important;line-height:1.35;opacity:1}}
     `;
     document.head.appendChild(s);
   }
@@ -7239,7 +7257,7 @@
 
   const ONBOARDING_KEY='hk-school-onboarding-device-seen';
   const ONBOARDING_STEP_KEY='hk-school-onboarding-device-step';
-  const ONBOARDING_STEPS=[
+  const LEGACY_ONBOARDING_STEPS=[
     {title:'由零開始：第一次設定',body:'呢個教學會當你第一次用系統，由登入、總課表、月曆、今日工作台、日誌、追收、班級中心一直去到座位／積分同學生 Profile。黃色高光框會標示真正要留意或撳嘅位置。',action:''},
     {title:'① 登入／建立帳戶',body:'右上角「登入／註冊」可以用 Google，亦可以用電郵＋密碼；未登入仍可以使用本機模式。',action:'login',actionLabel:'高光登入位置'},
     {title:'② 先設定總課表',body:'第一次使用先去「1. 總課表」。上方「教師及班級資料」以 2×2 顯示；課表可以手動輸入各 Day／A-B 週課節，亦可匯入 Word／PDF。',action:'master',actionLabel:'帶我去總課表'},
@@ -7261,6 +7279,146 @@
     {title:'⑱ 雲端：寫入同讀取',body:'登入本身唔會自動將完整總課表上傳。完整總課表要喺帳戶選單按「備份到雲端」；另一部裝置登入同一帳戶後按「從雲端還原」。追收、待辦等支援 Firestore 同步嘅模組會另外顯示 ☁ 同步狀態。',action:'account',actionLabel:'高光帳戶／雲端入口'},
     {title:'完成：日常建議流程',body:'日常可以跟：今日工作台 → 上堂後填日誌 → 有欠交就按「＋追收」 → 需要睇學生就去班級中心／Profile。More／設定內可以隨時重播教學。',action:'today',actionLabel:'返今日工作台'}
   ];
+
+  const HIYORI_ONBOARDING_STEPS=[
+  {
+    "title": "歡迎使用日和教師手帳",
+    "body": "第一次使用先完成總課表設定；日常就由首頁 Dashboard 開始，依次使用今日、日誌、月曆，再到更多功能。設定預設收起。以下導覽只會打開畫面及標示位置，不會代你儲存、發送或還原資料。",
+    "guide": "more",
+    "selector": "#hiyori-more [data-action=\"master\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇首次設定入口"
+  },
+  {
+    "title": "首次設定總課表",
+    "body": "更多 → 總課表及當值設定。先睇原有總課表；要更改教師、班級、循環日、課節及當值，先撳頁頂「設定」，改好再收起。",
+    "guide": "master",
+    "selector": ".hiyori-reader-settings",
+    "action": "hiyori-guide",
+    "actionLabel": "去總課表"
+  },
+  {
+    "title": "匯入原有課表",
+    "body": "喺總課表頁頂展開設定，選擇 Word／PDF 課表；核對辨認預覽、班別科目及當值先確認匯入。日常唔需要重新匯入。",
+    "guide": "master-settings",
+    "selector": ".upload-timetable",
+    "action": "hiyori-guide",
+    "actionLabel": "睇匯入位置"
+  },
+  {
+    "title": "首頁 Dashboard",
+    "body": "首頁集中睇下一堂、今日課堂、當值、功課追收、日誌進度、香港天氣同未來七日活動。非循環日唔會將常規課堂／當值當作今日事項；顯示待核對時先確認來源。",
+    "guide": "home",
+    "selector": "#hiyori-home",
+    "action": "hiyori-guide",
+    "actionLabel": "睇首頁"
+  },
+  {
+    "title": "雲端登入及儲存",
+    "body": "首頁上方撳「雲端登入及儲存」展開帳戶、雲端狀態同預覽。登入原有 Google 帳戶；登入唔等於已備份。展開後可睇最新核對狀態。",
+    "guide": "cloud",
+    "selector": ".hiyori-cloud-button",
+    "action": "hiyori-guide",
+    "actionLabel": "睇雲端入口"
+  },
+  {
+    "title": "今日課表",
+    "body": "底部「今日」保留原本全日課表、課節及當值。頂部上一日／今日／下一日可切換日期，「全屏」方便查看；如需變更顯示，撳右邊設定。",
+    "guide": "schedule",
+    "selector": ".hiyori-reader-quick",
+    "action": "hiyori-guide",
+    "actionLabel": "去今日課表"
+  },
+  {
+    "title": "教學日誌",
+    "body": "底部「日誌」保留原本按日及課節排列嘅四欄：課節／時間、科目／當值、教學進度、功課。直接喺對應格填寫；頂部切換上週、下週，需要設定先展開。",
+    "guide": "journal",
+    "selector": ".journal-table",
+    "action": "hiyori-guide",
+    "actionLabel": "去教學日誌"
+  },
+  {
+    "title": "由日誌建立追收",
+    "body": "填寫功課後，功課格右下「＋追收」可建立追收；核對班別、項目同期限再確認。唔使喺日誌以外重複輸入同一項功課。",
+    "guide": "journal",
+    "selector": ".journal-followup-btn,.journal-table textarea[aria-label*=\"功課\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇日誌追收位置"
+  },
+  {
+    "title": "校務月曆",
+    "body": "底部「月曆」保留原來完整月份表格及右側備忘。撳日期數字可選一般記事、活動紀錄或待處理事項；需要調整顯示、匯入／匯出等操作先展開頁頂設定。",
+    "guide": "calendar",
+    "selector": ".cal-cell > b",
+    "action": "hiyori-guide",
+    "actionLabel": "睇日期位置"
+  },
+  {
+    "title": "今日工作台",
+    "body": "更多 → 今日工作台。系統會轉去今日課表並開啟原本工作台，方便查閱今日工作；佢同首頁 Dashboard 係兩個不同入口。",
+    "guide": "more",
+    "selector": "#hiyori-more [data-action=\"dashboard\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇工作台入口"
+  },
+  {
+    "title": "功課追收及班級中心",
+    "body": "更多 → 功課追收：查看欠交、補交、歷史及不再追收。更多 → 班級中心：總覽、學生、功課、追收、座位／積分；學生右邊「＋」可開 Profile。",
+    "guide": "more",
+    "selector": "#hiyori-more [data-action=\"homework\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇功課追收入口"
+  },
+  {
+    "title": "座位表及積分",
+    "body": "更多 → 座位／積分，會開啟原本獨立座位系統。先確認頂部接駁狀態同班別；可選班別、調換座位、標示組長、記錄個人或小組加減分，亦可查看紀錄。未核對就用「重新連接」，座位系統其餘功能仍待逐項完善。",
+    "guide": "more",
+    "selector": "#hiyori-more [data-action=\"seat\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇座位入口"
+  },
+  {
+    "title": "活動統計及月曆匯入",
+    "body": "於相應月曆／活動入口匯入 .ics，可選現有活動類別；匯入後可修改分類及備註。更多 → 活動統計可以查看各類別，預設最新五條，其餘展開查看。",
+    "guide": "more",
+    "selector": "#hiyori-more [data-action=\"stats\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "睇活動統計入口"
+  },
+  {
+    "title": "兩部裝置使用雲端儲存",
+    "body": "由首頁展開雲端，再開帳戶選單嘅「兩機雲端儲存」。資料最新嗰部先核對，再按需要啟用自動儲存；第二部先讀取雲端、核對改動，確認後才套用。兩機可以編輯，但同一項有衝突要比較，唔好直接「從雲端還原」覆蓋。",
+    "guide": "cloud",
+    "selector": ".hiyori-cloud-button",
+    "action": "hiyori-guide",
+    "actionLabel": "返雲端入口"
+  },
+  {
+    "title": "WidgetBox 三張桌面卡",
+    "body": "首頁雲端入口內有 Widget 今日預覽、七日簡報預覽。WidgetBox 用獨立唯讀帳戶讀取已獲批准嘅最小摘要：今日課表、日誌、月曆。先核對網頁摘要，再喺 Android 新增卡片；非循環日應顯示非循環日。背景更新可能延遲，逾期或撤權需重新授權。唔需要將完整備份或私人資料交畀 Widget。",
+    "guide": "cloud",
+    "selector": "#widget-today-open",
+    "action": "hiyori-guide",
+    "actionLabel": "睇 Widget 預覽位置"
+  },
+  {
+    "title": "五款主題及重播教學",
+    "body": "更多 → 全系統主題：紫白、綠白、藍白、奶油、星空，會連同設定及彈窗配色一齊變。藍／黃循環週保持原有識別。更多 → 使用教學可隨時重播，毋須重設資料。",
+    "guide": "more",
+    "selector": ".hiyori-theme-grid",
+    "action": "hiyori-guide",
+    "actionLabel": "睇主題入口"
+  },
+  {
+    "title": "完成｜每日使用流程",
+    "body": "第一次：設定總課表。日常：首頁 Dashboard → 今日 → 日誌 → 月曆 → 更多（追收、班級、工作台等）。雲端則喺首頁登入及核對；唔需要每次重新設定總課表。",
+    "guide": "home",
+    "selector": "#hiyori-nav button[data-page=\"home\"]",
+    "action": "hiyori-guide",
+    "actionLabel": "返首頁"
+  }
+];
+  const onboardingSteps=()=>document.documentElement.classList.contains("hiyori-shell")?HIYORI_ONBOARDING_STEPS:LEGACY_ONBOARDING_STEPS;
 
   function ensureOnboardingStyles(){
     if(document.getElementById('pe-onboarding-styles'))return;
@@ -7341,7 +7499,7 @@
     }
   }
 
-  function ensureOnboarding(){ensureOnboardingStyles();let m=document.getElementById('pe-onboarding');if(m)return m;m=document.createElement('div');m.id='pe-onboarding';m.className='pe-onboarding';m.innerHTML=`<div class="pe-onboarding-card" role="dialog" aria-modal="true"><div class="pe-onboarding-head"><h3 id="pe-onboarding-title">使用教學</h3><button type="button" class="pe-onboarding-close" id="pe-onboarding-close">✕</button></div><div class="pe-onboarding-stepno" id="pe-onboarding-stepno"></div><div class="pe-onboarding-body" id="pe-onboarding-body"></div><button type="button" class="pe-onboarding-action" id="pe-onboarding-action" style="display:none"></button><div class="pe-onboarding-progress" id="pe-onboarding-progress"></div><div class="pe-onboarding-actions"><button type="button" id="pe-onboarding-skip">略過教學</button><div class="right"><button type="button" id="pe-onboarding-back">上一步</button><button type="button" class="primary" id="pe-onboarding-next">下一步</button></div></div></div>`;document.body.appendChild(m);let resume=document.getElementById('pe-onboarding-resume');if(!resume){resume=document.createElement('button');resume.id='pe-onboarding-resume';resume.className='pe-onboarding-resume';resume.type='button';resume.textContent='📖 繼續教學';document.body.appendChild(resume);resume.addEventListener('click',()=>{clearOnboardingSpotlight();resume.classList.remove('show');m.classList.add('open');renderOnboardingStep()})}m.dataset.step='0';const finish=()=>{try{localStorage.setItem(ONBOARDING_KEY,'1');localStorage.removeItem(ONBOARDING_STEP_KEY)}catch{};m.classList.remove('open');resume.classList.remove('show');clearOnboardingSpotlight()};m.querySelector('#pe-onboarding-close').addEventListener('click',finish);m.querySelector('#pe-onboarding-skip').addEventListener('click',finish);m.addEventListener('click',e=>{if(e.target===m)finish()});m.querySelector('#pe-onboarding-back').addEventListener('click',()=>{const current=Number(m.dataset.step||0);cleanupAfterTutorialStep(ONBOARDING_STEPS[current]||{});const i=Math.max(0,current-1);m.dataset.step=String(i);try{localStorage.setItem(ONBOARDING_STEP_KEY,String(i))}catch{};renderOnboardingStep()});m.querySelector('#pe-onboarding-next').addEventListener('click',()=>{const i=Number(m.dataset.step||0);cleanupAfterTutorialStep(ONBOARDING_STEPS[i]||{});if(i>=ONBOARDING_STEPS.length-1){finish();return}m.dataset.step=String(i+1);try{localStorage.setItem(ONBOARDING_STEP_KEY,String(i+1))}catch{};renderOnboardingStep()});m.querySelector('#pe-onboarding-action').addEventListener('click',()=>runOnboardingAction(ONBOARDING_STEPS[Number(m.dataset.step||0)]));return m}
+  function ensureOnboarding(){ensureOnboardingStyles();let m=document.getElementById('pe-onboarding');if(m)return m;m=document.createElement('div');m.id='pe-onboarding';m.className='pe-onboarding';m.innerHTML=`<div class="pe-onboarding-card" role="dialog" aria-modal="true"><div class="pe-onboarding-head"><h3 id="pe-onboarding-title">使用教學</h3><button type="button" class="pe-onboarding-close" id="pe-onboarding-close">✕</button></div><div class="pe-onboarding-stepno" id="pe-onboarding-stepno"></div><div class="pe-onboarding-body" id="pe-onboarding-body"></div><button type="button" class="pe-onboarding-action" id="pe-onboarding-action" style="display:none"></button><div class="pe-onboarding-progress" id="pe-onboarding-progress"></div><div class="pe-onboarding-actions"><button type="button" id="pe-onboarding-skip">略過教學</button><div class="right"><button type="button" id="pe-onboarding-back">上一步</button><button type="button" class="primary" id="pe-onboarding-next">下一步</button></div></div></div>`;document.body.appendChild(m);let resume=document.getElementById('pe-onboarding-resume');if(!resume){resume=document.createElement('button');resume.id='pe-onboarding-resume';resume.className='pe-onboarding-resume';resume.type='button';resume.textContent='📖 繼續教學';document.body.appendChild(resume);resume.addEventListener('click',()=>{clearOnboardingSpotlight();resume.classList.remove('show');m.classList.add('open');renderOnboardingStep()})}m.dataset.step='0';const finish=()=>{try{localStorage.setItem(ONBOARDING_KEY,'1');localStorage.removeItem(ONBOARDING_STEP_KEY)}catch{};m.classList.remove('open');resume.classList.remove('show');clearOnboardingSpotlight()};m.querySelector('#pe-onboarding-close').addEventListener('click',finish);m.querySelector('#pe-onboarding-skip').addEventListener('click',finish);m.addEventListener('click',e=>{if(e.target===m)finish()});m.querySelector('#pe-onboarding-back').addEventListener('click',()=>{const current=Number(m.dataset.step||0);cleanupAfterTutorialStep(onboardingSteps()[current]||{});const i=Math.max(0,current-1);m.dataset.step=String(i);try{localStorage.setItem(ONBOARDING_STEP_KEY,String(i))}catch{};renderOnboardingStep()});m.querySelector('#pe-onboarding-next').addEventListener('click',()=>{const i=Number(m.dataset.step||0);cleanupAfterTutorialStep(onboardingSteps()[i]||{});if(i>=onboardingSteps().length-1){finish();return}m.dataset.step=String(i+1);try{localStorage.setItem(ONBOARDING_STEP_KEY,String(i+1))}catch{};renderOnboardingStep()});m.querySelector('#pe-onboarding-action').addEventListener('click',()=>runOnboardingAction(onboardingSteps()[Number(m.dataset.step||0)]));return m}
   function onboardingHideAndResume(){const m=ensureOnboarding(),resume=document.getElementById('pe-onboarding-resume');m.classList.remove('open');resume?.classList.add('show');clearOnboardingSpotlight()}
   function firstVisibleCalendarCell(){const grid=visibleCalendarGrid();if(!grid)return null;const cells=[...grid.querySelectorAll('.cal-cell[data-date]')];const vh=window.innerHeight||document.documentElement.clientHeight||0;const visible=c=>{const r=c.getBoundingClientRect();return r.width>0&&r.height>0&&r.bottom>0&&r.top<vh};return cells.find(c=>c.dataset.date===hkToday()&&visible(c))||cells.find(visible)||cells[0]||null}
   function firstVisibleCalendarDateButton(){const cell=firstVisibleCalendarCell();return cell?.querySelector(':scope > b')||cell?.querySelector('b')||cell}
@@ -7364,7 +7522,19 @@
     return true;
   }
   function closeTutorialModal(id){const m=document.getElementById(id);if(m)m.classList.remove('open','show')}
-  function runOnboardingAction(step={}){onboardingHideAndResume();switch(step.action){
+  function runOnboardingAction(step={}){onboardingHideAndResume();
+    if(step.action==='hiyori-guide'){
+      const click=(sel)=>{const el=visibleElement(sel);if(el){el.click();return true}return false};
+      const nav=(dest)=>click('#hiyori-nav button[data-page="'+dest+'"]');
+      const dest=step.guide;
+      if(dest==='cloud'){nav('home');const b=visibleElement('.hiyori-cloud-button');if(b&&b.getAttribute('aria-expanded')!=='true')b.click();}
+      else if(dest==='master'||dest==='master-settings'){nav('more');click('#hiyori-more [data-action="master"]');if(dest==='master-settings')setTimeout(()=>{const b=visibleElement('.hiyori-reader-settings');if(b&&b.getAttribute('aria-expanded')!=='true')b.click()},150);}
+      else nav(dest);
+      // Wait until native React view is mounted. No account login, cloud writes or form submission.
+      let attempts=0;const locate=()=>{if(!document.getElementById('pe-onboarding-resume')?.classList.contains('show'))return;const el=visibleElement(step.selector);if(el){spotlightElement(el,step.actionLabel);return}if(++attempts<15)setTimeout(locate,140);else spotlightElement(visibleElement('#hiyori-reader-tools')||visibleElement('#hiyori-nav'),step.actionLabel);};
+      setTimeout(locate,300);return;
+    }
+    switch(step.action){
     case 'login':case 'account':{if(step.action==='account')closeSeatScore();const btn=[...document.querySelectorAll('button')].find(b=>{const t=(b.textContent||'').trim(),r=b.getBoundingClientRect(),cs=getComputedStyle(b);return (t==='登入／註冊'||b.classList.contains('account-button'))&&r.width>0&&r.height>0&&cs.display!=='none'});if(btn)spotlightElement(btn,step.action==='login'?'先撳呢度登入／註冊':'撳呢度開帳戶選單：備份／還原雲端');break}
     case 'master':closeTutorialPanelsBeforeNavigate();clickMainTab(['總課表','1. 總課表','1.總課表']);setTimeout(()=>spotlightMainTab(['總課表','1. 總課表','1.總課表'],'目前係「總課表」'),180);break;
     case 'masterUpload':closeTutorialPanelsBeforeNavigate();clickMainTab(['總課表','1. 總課表','1.總課表']);setTimeout(()=>{const upload=visibleElement('.upload-timetable');if(upload)spotlightElement(upload,'撳「選擇 Word／PDF 課表」上載現有課表');else spotlightElement(visibleElement('.workspace aside.panel'),'喺總課表設定區搵「選擇 Word／PDF 課表」')},300);break;
@@ -7383,7 +7553,7 @@
     case 'seat':closeTutorialPanelsBeforeNavigate();closeAllHomeworkTutorialUI();closeTutorialModal('pe-class-center-modal');openSeatScore(getActiveClass());setTimeout(()=>spotlightElement(visibleElement('#pe-seat-score-modal .pe-seat-score-head'),'座位／積分：頂部可見目前班別同關閉掣'),260);break;
     case 'seatFeatures':closeTutorialPanelsBeforeNavigate();if(!document.getElementById('pe-seat-score-modal')?.classList.contains('open'))openSeatScore(getActiveClass());setTimeout(()=>{const frame=document.getElementById('pe-seat-score-frame');if(!frame)return;const r=frame.getBoundingClientRect();spotlightRect({left:r.left+8,top:Math.max(r.top,r.bottom-76),width:Math.max(40,r.width-16),height:64},'主要分頁：今日／學生／座位／積分／紀錄／更多')},320);break;
   }}
-  function renderOnboardingStep(){const m=ensureOnboarding(),i=Math.max(0,Math.min(ONBOARDING_STEPS.length-1,Number(m.dataset.step||0))),step=ONBOARDING_STEPS[i];m.querySelector('#pe-onboarding-title').textContent=step.title;m.querySelector('#pe-onboarding-body').textContent=step.body;m.querySelector('#pe-onboarding-stepno').textContent=`步驟 ${i+1}／${ONBOARDING_STEPS.length}`;m.querySelector('#pe-onboarding-progress').innerHTML=ONBOARDING_STEPS.map((_,n)=>`<span class="pe-onboarding-dot ${n===i?'active':''}"></span>`).join('');m.querySelector('#pe-onboarding-back').style.visibility=i===0?'hidden':'visible';m.querySelector('#pe-onboarding-next').textContent=i===ONBOARDING_STEPS.length-1?'完成':'下一步';const action=m.querySelector('#pe-onboarding-action');if(step.action&&step.actionLabel){action.style.display='block';action.textContent=step.actionLabel}else{action.style.display='none';action.textContent=''}}
+  function renderOnboardingStep(){const m=ensureOnboarding(),i=Math.max(0,Math.min(onboardingSteps().length-1,Number(m.dataset.step||0))),step=onboardingSteps()[i];m.querySelector('#pe-onboarding-title').textContent=step.title;m.querySelector('#pe-onboarding-body').textContent=step.body;m.querySelector('#pe-onboarding-stepno').textContent=`步驟 ${i+1}／${onboardingSteps().length}`;m.querySelector('#pe-onboarding-progress').innerHTML=onboardingSteps().map((_,n)=>`<span class="pe-onboarding-dot ${n===i?'active':''}"></span>`).join('');m.querySelector('#pe-onboarding-back').style.visibility=i===0?'hidden':'visible';m.querySelector('#pe-onboarding-next').textContent=i===onboardingSteps().length-1?'完成':'下一步';const action=m.querySelector('#pe-onboarding-action');if(step.action&&step.actionLabel){action.style.display='block';action.textContent=step.actionLabel}else{action.style.display='none';action.textContent=''}}
   function openOnboarding(){clearOnboardingSpotlight();const m=ensureOnboarding();m.dataset.step='0';try{localStorage.setItem(ONBOARDING_STEP_KEY,'0')}catch{};renderOnboardingStep();m.classList.add('open')}
   function hasDeviceSeenOnboarding(){
     try{
@@ -7594,9 +7764,15 @@
   window.addEventListener('message',e=>{
     if(e.origin!==location.origin)return;
     const d=e.data||{};
+    if(d.type==='hk-seat-ready'||d.type==='hk-seat-active-class'){
+      const frame=document.getElementById('pe-seat-score-frame');
+      if(!frame||e.source!==frame.contentWindow)return;
+    }
     if(d.type==='hk-seat-ready'){
+      const seat=document.getElementById('pe-seat-score-modal');
+      if(seat){seat.dataset.ready='yes';clearTimeout(seat._seatReadyTimer);const retry=seat.querySelector('#pe-seat-score-retry');if(retry)retry.hidden=true;}
       const status=document.getElementById('pe-seat-score-status');
-      if(status)status.textContent=d.className?`已連接：${d.className}・${d.studentCount||0} 人`:'已連接班級核心資料';
+      if(status)status.textContent=Number(d.activeClassCount)>0&&d.className?`已連接：${d.className}・${d.studentCount||0} 人`:'已連接模組・班級待核對';
     }
     if(d.type==='hk-seat-active-class'&&d.className){
       setActiveClass(d.className);

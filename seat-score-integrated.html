@@ -882,6 +882,26 @@ body.event-select-mode #seatPanel .desk span{
 #studentMainSubmissions .profile-history-item,
 #studentMainPending .profile-history-item{padding:7px!important;margin-bottom:5px!important}
 </style>
+
+<style id="hiyori-seat-secondary-theme">
+@media screen{
+html[data-hiyori-theme] :is(.toolbar,.card,.classroom,.group-label,.desk,.score-group,.history-item,.reason-btn,.choice,.event-chip,.student-history-item,.session-card,.dash-card,.student-manager-card,.todo-item,.profile-history-item,.record-filter,.bubble-student-event-btn,.todo-status-btn,.parent-contact-actions,.student-profile-sticky-head,.modal-title-row,.modal-sticky-head,.attendance-summary-card,.main-submission-status:not(.status-missing,.status-unprocessed,.status-done,.status-submitted)){
+ background:var(--card)!important;color:var(--ink)!important;border-color:var(--line)!important
+}
+html[data-hiyori-theme] :is(input:not([type=checkbox],[type=radio],[type=color]),textarea,select,.btn:not(.green,.danger,.active,.soft),.chip){background:var(--card)!important;color:var(--ink)!important;border-color:var(--line)!important}
+html[data-hiyori-theme] .btn.soft{background:var(--accent2)!important;color:var(--ink)!important;border-color:var(--line)!important}
+html[data-hiyori-theme] .btn.active{background:var(--accent)!important;color:#fff!important}
+html[data-hiyori-theme] :is(.modal,.modal-card,.dialog,.sheet,.modal-content){color:var(--ink)}
+html[data-hiyori-theme=star]{color-scheme:dark;--green:#AFE3C1;--green2:#314E46;--red:#FFB8BA;--red2:#573C49}
+html[data-hiyori-theme=star] .btn.green{color:#D2F2DD!important;background:#324D4A!important;border-color:#80AFA0!important}
+html[data-hiyori-theme=star] .btn.danger{color:#FFB8BA!important}
+html[data-hiyori-theme] .global-nav-dock{background:var(--card)!important;border-color:var(--line)!important}
+html[data-hiyori-theme] .global-nav-dock .dock-tab{color:var(--ink)!important}
+html[data-hiyori-theme] .global-nav-dock .dock-tab.active{background:var(--accent)!important;color:#fff!important}
+html[data-hiyori-theme] #integrationBanner{background:var(--accent2)!important;color:var(--ink)!important;border-color:var(--line)!important}
+
+}
+</style>
 </head><body><div id="integrationBanner" style="position:sticky;top:0;z-index:9999;background:#eef5ff;border-bottom:1px solid #cfdcf0;padding:5px 10px;font:700 11px system-ui;color:#35506f">🔗 已整合香港教師教學日誌：班級／學生由主系統提供；座位、積分及學生 Profile 寫入已接共用 Data Service；原本本機儲存保留作 fallback。</div><div class="app"><div class="topbar"><div class="brand"><h1 id="pageTitle">七組座位表＋課堂積分 Pro</h1><p>班別管理｜今日班務｜學生｜座位｜積分｜紀錄</p></div><div class="class-switcher"><span id="classColorDot" class="class-dot"></span><select id="classSwitcher" onchange="switchClass(this.value)"></select><button class="btn" onclick="openGlobalSearch()">搜尋</button><button class="btn" onclick="openClassManager()">班別</button></div><div class="tabs"><button class="tab active" data-tab="dashboardPanel">今日</button><button class="tab" data-tab="studentsPanel">學生</button><button class="tab" data-tab="seatPanel">座位</button><button class="tab" data-tab="scorePanel">積分</button><button class="tab" data-tab="historyPanel">紀錄</button><button class="tab" data-tab="setupPanel">更多</button></div></div>
 
 <section class="panel active" id="dashboardPanel">
@@ -3927,6 +3947,14 @@ const initialPanel=document.querySelector('.panel.active')?.id||'dashboardPanel'
     root.style.setProperty('--line',line);
     root.style.setProperty('--bg',bg);
     root.style.setProperty('--theme-text',text);
+    // Hiyori themes only: preserve the old standalone defaults and semantic scoring colours.
+    if(theme.hiyori===true&&['purple','green','blue','cream','star'].includes(theme.mode)&&[theme.soft2,theme.text,theme.muted,theme.soft,theme.bg,theme.accent,theme.line].every(v=>/^#[0-9a-f]{6}$/i.test(String(v)))){
+      root.dataset.hiyoriTheme=theme.mode;
+      root.style.setProperty('--card',theme.soft2);root.style.setProperty('--ink',theme.text);root.style.setProperty('--muted',theme.muted);
+    }else if(root.hasAttribute('data-hiyori-theme')){
+      delete root.dataset.hiyoriTheme;for(const key of ['--card','--ink','--muted'])root.style.removeProperty(key);
+    }
+
     document.body?.style?.setProperty('background',bg);
     try{localStorage.setItem('hk-school-seat-theme-v1',JSON.stringify(theme))}catch{}
   }
