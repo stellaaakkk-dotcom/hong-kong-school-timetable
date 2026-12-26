@@ -116,3 +116,28 @@ export async function fetchHkoToday(fetchWeather,date,now,stillCurrent=()=>true)
  if(daily)return daily;
  return await read('flw',parseHkoLocalForecast);
 }
+
+// Public HKO automatic weather stations. Manual choice only; no geolocation.
+export const HKO_STATIONS=Object.freeze(['香港天文台','京士柏','黃竹坑','打鼓嶺','流浮山','大埔','沙田','屯門','將軍澳','西貢','長洲','赤鱲角','青衣','石崗','荃灣可觀','荃灣城門谷','香港公園','筲箕灣','九龍城','跑馬地','黃大仙','赤柱','觀塘','深水埗','啟德跑道公園','元朗公園','大美督']);
+export function validHkoStation(value){return HKO_STATIONS.includes(value)?value:'香港天文台'}
+export function hkoObservationFresh(obs,now){const m=Date.parse(obs?.recordTime);return Number.isFinite(m)&&m<=now+5*60000&&now-m<=90*60000}
+export function parseHkoObservation(x,now){
+ const t=x?.temperature;
+ if(!t||!Array.isArray(t.data)||!hkoObservationFresh(t,now))return null;
+ const rows=new Map(),duplicates=new Set();
+ for(const row of t.data.slice(0,200)){
+  if(!HKO_STATIONS.includes(row?.place))continue;
+  if(rows.has(row.place)){duplicates.add(row.place);continue}
+  if(row.unit!=='C'||!Number.isFinite(row.value)||row.value< -10||row.value>50)continue;
+  rows.set(row.place,row.value)
+ }
+ duplicates.forEach(key=>rows.delete(key));
+ if(!rows.size)return null;
+ return {rows,recordTime:t.recordTime}
+}
+export async function fetchHkoObservation(fetchWeather,now){
+ try{
+  const response=await fetchWeather('https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc',{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+  return response.ok?parseHkoObservation(await response.json(),now()):null
+ }catch{return null}
+}
