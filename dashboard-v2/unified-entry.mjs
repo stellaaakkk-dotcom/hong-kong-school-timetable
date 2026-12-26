@@ -1,6 +1,5 @@
 import {css,markup} from './dashboard-template.mjs';
-import {localDashboard,parseHkoForecast,hkDate,min} from './dashboard-source.mjs';
-const WEATHER='https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=fnd&lang=tc';
+import {localDashboard,fetchHkoToday,hkDate,min} from './dashboard-source.mjs?v=weather1';
 export function installDashboard({apis,win=window,clock=Date.now,fetchWeather=win.fetch?.bind(win)}={}){
  const doc=win.document,bar=doc.querySelector('.tdib-preview-launcher');
  if(!bar||doc.getElementById('hiyori-dashboard-launch'))return null;
@@ -98,7 +97,7 @@ export function installDashboard({apis,win=window,clock=Date.now,fetchWeather=wi
   $('.meter i').style.width=lessons.length?100*done/lessons.length+'%':'0%';
   tile('homework','功課追收',m.homework?m.homework.reduce((a,x)=>a+x.count,0)+' 人次':'—',m.homework?'到期尚未補交':'未核對追收');
   tile('journal','教學日誌',m.nonCycle?'—':m.journal?m.journal.done+' / '+m.journal.total:'—',m.nonCycle?'非循環日':m.journal?'已填寫':'未核對');
-  const wx=weather?.date===m.date?weather:null;tile('weather','香港天氣',wx?.temp||'—',wx?.text||'未取得今日預報');
+  const wx=weather?.date===m.date?weather:null;tile('weather','香港天氣',wx?.temp||(wx?.period?'今日預測':'—'),wx?.text||'未取得今日預報');
   const duties=m.rows.filter(r=>r.type==='duty');
   const duty=duties.find(r=>status(r,n)==='current'||status(r,n)==='future');
   $('#nextDuty').textContent=m.nonCycle?'無常規當值':duty?duty.time+' '+duty.label:m.held?'留意待核對事項':'今日沒有下一項常規當值';
@@ -135,8 +134,7 @@ export function installDashboard({apis,win=window,clock=Date.now,fetchWeather=wi
   const pin=token;weatherPending=true;weatherDate=day;weatherAt=clock();if(weather&&weather.date!==day)weather=null;
   try{
    // Public forecast only: no user identifier, location, timetable, cookies or referrer.
-   const response=await fetchWeather(WEATHER,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
-   if(!response.ok)throw Error('forecast unavailable');const parsed=parseHkoForecast(await response.json(),day,clock());
+   const parsed=await fetchHkoToday(fetchWeather,day,clock,()=>current()&&token===pin&&model?.date===day);
    if(current()&&token===pin&&model?.date===day){weather=parsed?{...parsed,date:day}:null;render()}
   }catch{if(current()&&token===pin){weather=null;render()}}
   finally{if(token===pin)weatherPending=false}
@@ -152,7 +150,7 @@ export function installDashboard({apis,win=window,clock=Date.now,fetchWeather=wi
    const labels={master:'1. 總課表',today:'4. 今日課表',calendar:'2. 校務月曆',journal:'3. 循環周教學日誌'};
    if(dest==='cloud'){showPage('home');setCloud(true);return}
    if(dest==='home'||dest==='more'){showPage(dest);return}
-   if(dest==='weather'){title.textContent='香港天氣';content.replaceChildren(make('p','',weather?weather.temp+' · '+weather.text:'未取得今日天氣預報。'),make('p','',weather?'來源：香港天文台 · '+weather.updatedAt:'只會使用今日有效預報，不代入其他日期。'));if(!dialog.open)dialog.showModal();return}
+   if(dest==='weather'){title.textContent='香港天氣';content.replaceChildren(make('p','',weather?(weather.temp||weather.period||'今日預測')+' · '+weather.text:'未取得今日天氣預報。'),make('p','',weather?'來源：香港天文台 · '+weather.updatedAt:'只會使用今日有效預報，不代入其他日期。'));if(!dialog.open)dialog.showModal();return}
    if(dest==='dashboard'){
      // Legacy workbench intentionally closes if the Today board is not visible; first reveal the real Today page.
      navigate('today');let attempts=0;const openWhenReady=()=>{if(page!=='today')return;const board=appRoot.querySelector('.today-board');if(board&&board.getClientRects().length){if(invokeOriginal('dashboard'))return}if(++attempts<24)win.setTimeout(openWhenReady,50);};win.setTimeout(openWhenReady,0);return
@@ -175,7 +173,11 @@ export function installDashboard({apis,win=window,clock=Date.now,fetchWeather=wi
  win.addEventListener('pagehide',clearSession);
  doc.addEventListener('visibilitychange',()=>{if(doc.hidden)clearSession();else if(page==='home')refresh()});
  // Activate only after the actual stylesheet loads; errors leave the original app usable.
- link.addEventListener('load',()=>{doc.documentElement.classList.add('hiyori-shell');showPage('home');});
- link.addEventListener('error',()=>{host.remove();more.remove();nav.remove();cloudControl.remove();reader.remove();statusObserver.disconnect();appRoot.before(bar)});
+ const abandonHome=()=>{doc.documentElement.classList.remove('hiyori-shell');host.remove();more.remove();nav.remove();cloudControl.remove();reader.remove();statusObserver.disconnect();appRoot.before(bar);win.__HK_FINISH_HOME_BOOT?.(false)};
+ link.addEventListener('load',()=>{
+   if(win.__HK_HOME_BOOT_FALLBACK){abandonHome();return}
+   try{doc.documentElement.classList.add('hiyori-shell');showPage('home');win.__HK_FINISH_HOME_BOOT?.(true)}catch{abandonHome()}
+ });
+ link.addEventListener('error',abandonHome);
  return {open:()=>showPage('home'),close:()=>navigate('today')};
 }

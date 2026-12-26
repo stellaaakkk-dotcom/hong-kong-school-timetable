@@ -90,3 +90,29 @@ export function parseHkoForecast(x,date,now){
  if(!Number.isFinite(lo)||!Number.isFinite(hi)||lo>hi||lo< -10||hi>50||!safe(r?.forecastWeather,180))return null;
  return {temp:lo+'–'+hi+'°',text:r.forecastWeather,updatedAt:x.updateTime,source:'香港天文台'};
 }
+
+// Local area forecast covers the remaining part of today, even when FND starts tomorrow.
+export function parseHkoLocalForecast(x,date,now){
+ if(!iso(date)||date!==hkDate(now)||!x||!Number.isFinite(Date.parse(x.updateTime)))return null;
+ const ms=Date.parse(x.updateTime);
+ if(hkDate(ms)!==date||ms>now+5*60000||now-ms>24*3600000)return null;
+ const period=typeof x.forecastPeriod==='string'?x.forecastPeriod.trim():'';
+ const todayPeriod=period.split(/明日|明天|翌日|後日/u)[0];
+ if(!safe(period,80)||!/(?:今日|今天|今早|上午|下午|今晚|今夜|今晨|午夜前|早上|黃昏|晚間|本日)/u.test(todayPeriod)||!safe(x.forecastDesc,600))return null;
+ return {temp:null,text:x.forecastDesc,period,updatedAt:x.updateTime,source:'香港天文台'};
+}
+// A missing or failed daily-range response is not a forecast for a different date.
+export async function fetchHkoToday(fetchWeather,date,now,stillCurrent=()=>true){
+ const url='https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=';
+ const read=async(type,parse)=>{
+  try{
+   const response=await fetchWeather(url+type+'&lang=tc',{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)});
+   if(!response.ok)return null;
+   return parse(await response.json(),date,now());
+  }catch{return null}
+ };
+ const daily=await read('fnd',parseHkoForecast);
+ if(!stillCurrent())return null;
+ if(daily)return daily;
+ return await read('flw',parseHkoLocalForecast);
+}
