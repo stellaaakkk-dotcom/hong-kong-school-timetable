@@ -5114,7 +5114,7 @@
         <div><b>🪑 座位／積分</b><small id="pe-seat-score-status" role="status">連接原座位系統中…</small><button type="button" id="pe-seat-score-retry" hidden>重新連接</button></div>
         <button type="button" id="pe-seat-score-close">✕</button>
       </div>
-      <iframe id="pe-seat-score-frame" title="座位及積分系統" src="seat-score-integrated.html?v=2870-hiyori62"></iframe>
+      <iframe id="pe-seat-score-frame" title="座位及積分系統" src="seat-score-integrated.html?v=2870-hiyori62-seat11"></iframe>
     </div>`;
     document.body.appendChild(m);
     m.querySelector('#pe-seat-score-close').addEventListener('click',()=>closeSeatScore());
@@ -5127,9 +5127,65 @@
     return m;
   }
 
+
+  function resolveTodaySeat(raw){
+    if(!raw||raw.date!==hkToday()||!Number.isInteger(raw.periodIndex)||raw.periodIndex<0||raw.periodIndex>8)return null;
+    const lesson=timetableLessonForHomework(raw.date,raw.periodIndex);
+    const meta=window.__HK_GET_JOURNAL_META?.(raw.date);
+    if(!lesson||lesson!==String(raw.lesson||'').trim()||!meta||meta.day!==raw.day||meta.color!==raw.color)return null;
+    const board=document.querySelector('.today-board'),chosenDate=document.querySelector('.today-date-nav input')?.value;
+    const slots=[...(board?.querySelectorAll('.today-item.lesson')||[])].filter(el=>el.querySelector('.today-item-time b')?.textContent?.trim()===('第 '+(raw.periodIndex+1)+' 節'));
+    if(chosenDate!==raw.date||slots.length!==1||slots[0].querySelector('.today-item-time small')?.textContent?.trim()!==String(raw.time||'').trim())return null;
+    const time=/^(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})$/.exec(String(raw.time||'').trim());
+    if(!time)return null;
+    const hm=t=>{const [h,m]=t.split(':').map(Number);return h<24&&m<60?h*60+m:-1};
+    if(hm(time[1])<0||hm(time[2])<=hm(time[1]))return null;
+    const marks=[...lesson.matchAll(/(?<![0-9A-Z])(?:P\.?\s*)?([1-6])\s*([A-F])(?![0-9A-Z])/gi)];
+    if(marks.length!==1)return {unmatched:true};
+    const className=(marks[0][1]+marks[0][2]).toUpperCase();
+    const matches=(window.__classCoreAPI?.getClasses?.()||[]).filter(c=>String(c?.name||'').trim().toUpperCase()===className);
+    if(matches.length!==1||!String(matches[0].classId||matches[0].id||'')||!Array.isArray(matches[0].students)||!matches[0].students.length)return {unmatched:true};
+    // Keep the actual subject; never silently use the selected/first class or guess from a blank lesson.
+    const mark=marks[0];let subject=(lesson.slice(0,mark.index)+lesson.slice(mark.index+mark[0].length)).replace(/^[\s\-–—:：／/、]+|[\s\-–—:：／/、]+$/g,'').trim();
+    if(!subject||subject.length>120)return {unmatched:true};
+    const week=Number(raw.week);
+    if(!Number.isInteger(week)||week<1||semesterWeekForDate(raw.date)!==week) return null;
+    return {classId:String(matches[0].classId||matches[0].id),className:matches[0].name,subject,period:String(raw.periodIndex+1),startTime:time[1].padStart(5,'0'),endTime:time[2].padStart(5,'0'),dayCode:'循環周 '+meta.color+' Day '+meta.day,weekCode:'第'+week+'周',sourceDate:raw.date,sourceLesson:lesson,source:'today'};
+  }
+  function sendTodaySeatRequest(m){
+    const req=m?._todaySeatRequest;
+    if(!req||!m.classList.contains('open')||m.dataset.ready!=='yes')return;
+    m.querySelector('#pe-seat-score-status').textContent='核對今日課堂…';
+    m.querySelector('#pe-seat-score-frame').contentWindow?.postMessage({type:'hk-open-today-seat',requestId:req.id,context:req.context},location.origin);
+    clearTimeout(m._todaySeatDeadline);
+    m._todaySeatDeadline=setTimeout(()=>{if(m._todaySeatRequest?.id===req.id){
+      closeSeatScore(); alert('未能核對所選課堂，未有開始或改動積分，請再試。');
+    }},8000);
+  }
+  window.__HK_SEAT_TODAY_REQUEST_IS_CURRENT=(id,context)=>{
+    const m=document.getElementById('pe-seat-score-modal'),r=m?._todaySeatRequest;
+    if(!r||!m.classList.contains('open')||r.id!==id)return false;
+    const current=resolveTodaySeat(r.raw);
+    return !!current&&!current.unmatched&&JSON.stringify(current)===JSON.stringify(context);
+  };
+  window.addEventListener('hk-open-today-seat',e=>{
+    if(!document.querySelector('.today-board')||document.body.classList.contains('today-display-mode'))return;
+    const ctx=resolveTodaySeat(e.detail);
+    if(!ctx||ctx.unmatched){
+      alert(ctx?.unmatched?'未能唯一核對此課堂班別或科目。請先於班級中心設定正確班別及名單；不會切換到其他班。':'今日課堂已變動或未核對，請重新查看今日課表。');
+      return;
+    }
+    const m=ensureSeatScoreModal();
+    delete m.dataset.pendingStudentId;delete m.dataset.pendingClassName;
+    m._todaySeatRequest={id:'today_'+Date.now()+'_'+Math.random().toString(36).slice(2,8),raw:{...e.detail},context:ctx};
+    m.classList.add('open');document.body.style.overflow='hidden';
+    sendTodaySeatRequest(m);
+  });
+
   function openSeatScore(className=''){
     if(className)setActiveClass(className);
     const m=ensureSeatScoreModal();
+    clearTodaySeatRequest(m);
     m.classList.add('open');
     document.body.style.overflow='hidden';
     const frame=m.querySelector('#pe-seat-score-frame');
@@ -5139,8 +5195,15 @@
     }catch{}
   }
 
+  function clearTodaySeatRequest(m){
+    if(!m)return;
+    clearTimeout(m._todaySeatDeadline);m._todaySeatRequest=null;
+    try{m.querySelector('#pe-seat-score-frame')?.contentWindow?.postMessage({type:'hk-clear-today-seat-context'},location.origin)}catch{}
+  }
   function closeSeatScore(){
-    document.getElementById('pe-seat-score-modal')?.classList.remove('open');
+    const m=document.getElementById('pe-seat-score-modal');
+    clearTodaySeatRequest(m);
+    m?.classList.remove('open');
     document.body.style.overflow='';
   }
 
@@ -5165,6 +5228,7 @@
     const m=ensureSeatScoreModal();
     m.classList.add('open');
     document.body.style.overflow='hidden';
+    clearTodaySeatRequest(m);
     m.dataset.pendingStudentId=String(studentId);
     m.dataset.pendingClassName=className||getActiveClass()||'';
     const frame=m.querySelector('#pe-seat-score-frame');
@@ -7275,7 +7339,7 @@
     {title:'⑭ 班級中心各個 Tab',body:'班級中心入面有：總覽、學生、功課、追收、座位／積分。',action:'classCenterTabs',actionLabel:'打開班級中心並高光 Tabs'},
     {title:'⑮ 學生 Tab 同 Profile「＋」',body:'撳「學生」Tab 會見到格狀學生名單。每位學生右邊「＋」就係直接開該學生 Profile；離開呢一步時會自動關閉班級中心。',action:'classCenterStudents',actionLabel:'帶我去學生 Tab'},
     {title:'⑯ 座位／積分',body:'座位／積分嘅班別會跟主系統班別同步。',action:'seat',actionLabel:'帶我去座位／積分'},
-    {title:'⑰ 座位表／積分有咩功能？',body:'座位模組下方主要分頁包括：今日＝課堂快捷總覽；學生＝學生資料；座位＝調位及座位限制；積分＝個人／小組加減分；紀錄＝查看操作及課堂事件；更多＝班別、設定、匯入匯出等工具。',action:'seatFeatures',actionLabel:'高光座位表功能分頁'},
+    {title:'⑰ 座位表／積分有咩功能？',body:'今日＝課堂總覽及課後小結；學生＝私人參與統計；座位＝點名、抽選、計時器、一般或挑戰模式（每次小組+2）及座位編輯；積分＝個人／小組總分或人均排行；紀錄＝操作及本機私人封存；更多＝設定、安全匯入及備份。投影只顯示公開課堂內容。',action:'seatFeatures',actionLabel:'高光座位表功能分頁'},
     {title:'⑱ 雲端：寫入同讀取',body:'登入本身唔會自動將完整總課表上傳。完整總課表要喺帳戶選單按「備份到雲端」；另一部裝置登入同一帳戶後按「從雲端還原」。追收、待辦等支援 Firestore 同步嘅模組會另外顯示 ☁ 同步狀態。',action:'account',actionLabel:'高光帳戶／雲端入口'},
     {title:'完成：日常建議流程',body:'日常可以跟：今日工作台 → 上堂後填日誌 → 有欠交就按「＋追收」 → 需要睇學生就去班級中心／Profile。More／設定內可以隨時重播教學。',action:'today',actionLabel:'返今日工作台'}
   ];
@@ -7371,7 +7435,7 @@
   },
   {
     "title": "座位表及積分",
-    "body": "更多 → 座位／積分，會開啟原本獨立座位系統。先確認頂部接駁狀態同班別；可選班別、調換座位、標示組長、記錄個人或小組加減分，亦可查看紀錄。未核對就用「重新連接」，座位系統其餘功能仍待逐項完善。",
+    "body": "今日課表每節課堂可撳「座位／積分」帶入已核對班別、科目及節次，再撳開始新課；亦可由更多 → 座位／積分手動選班。未核對就用「重新連接」。未結束的課堂不會被快捷入口覆蓋。結束課堂後可查看小結並複製匿名日誌草稿。",
     "guide": "more",
     "selector": "#hiyori-more [data-action=\"seat\"]",
     "action": "hiyori-guide",
@@ -7764,7 +7828,7 @@
   window.addEventListener('message',e=>{
     if(e.origin!==location.origin)return;
     const d=e.data||{};
-    if(d.type==='hk-seat-ready'||d.type==='hk-seat-active-class'){
+    if(d.type==='hk-seat-ready'||d.type==='hk-seat-active-class'||d.type==='hk-today-seat-result'){
       const frame=document.getElementById('pe-seat-score-frame');
       if(!frame||e.source!==frame.contentWindow)return;
     }
@@ -7773,8 +7837,19 @@
       if(seat){seat.dataset.ready='yes';clearTimeout(seat._seatReadyTimer);const retry=seat.querySelector('#pe-seat-score-retry');if(retry)retry.hidden=true;}
       const status=document.getElementById('pe-seat-score-status');
       if(status)status.textContent=Number(d.activeClassCount)>0&&d.className?`已連接：${d.className}・${d.studentCount||0} 人`:'已連接模組・班級待核對';
+      if(seat?._todaySeatRequest&&!seat._todaySeatRequest.accepted)sendTodaySeatRequest(seat);
+    }
+    const modal=document.getElementById('pe-seat-score-modal');
+    if(d.type==='hk-today-seat-result'){
+      const req=modal?._todaySeatRequest;if(!req||req.id!==d.requestId)return;
+      clearTimeout(modal._todaySeatDeadline);
+      if(!d.ok||d.classId!==req.context.classId){closeSeatScore();alert(String(d.message||'未能核對所選課堂，未有開始或改動積分。'));return}
+      req.accepted=true;setActiveClass(req.context.className);
+      modal.querySelector('#pe-seat-score-status').textContent='已核對：'+req.context.className+'・'+req.context.subject+'・第'+req.context.period+'節'+(d.resumed?'（課堂進行中）':'（待開始）');
     }
     if(d.type==='hk-seat-active-class'&&d.className){
+      if(modal?._todaySeatRequest&&!modal._todaySeatRequest.accepted)return;
+      if(modal?._todaySeatRequest&&d.className!==modal._todaySeatRequest.context.className){clearTodaySeatRequest(modal);modal.querySelector('#pe-seat-score-status').textContent='已連接：'+d.className+'（非今日課堂快捷入口）';}
       setActiveClass(d.className);
     }
   });
